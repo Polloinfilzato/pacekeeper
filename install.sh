@@ -20,7 +20,7 @@
 #     message then gets printed over a failure.
 set -euo pipefail
 
-VERSION="1.4.14"
+VERSION="1.4.15"
 # PIPED IN, THE SCRIPT HAS NO FILE AND NO FOLDER. `curl … | bash` is the install command the
 # README hands out, and there `BASH_SOURCE` is unset: under `set -u` the bare
 # `${BASH_SOURCE[0]}` killed the installer on its first line, with "unbound variable" and
@@ -85,8 +85,19 @@ die()  { printf '%sx%s   %s\n' "$R" "$N" "$*" >&2; exit 1; }
 ASSUME_YES=0
 UNINSTALL=0
 RESTORE=0
-for arg in "$@"; do
+COMPONENTS_ONLY=0
+OFF_LIST=""
+ON_LIST=""
+while [ $# -gt 0 ]; do
+    arg="$1"; shift
     case "$arg" in
+        --components) COMPONENTS_ONLY=1 ;;
+        --disable|--enable)
+            [ $# -gt 0 ] || die "$arg needs a component name (try --help)"
+            if [ "$arg" = --disable ]; then OFF_LIST="$OFF_LIST,$1"; else ON_LIST="$ON_LIST,$1"; fi
+            shift ;;
+        --disable=*) OFF_LIST="$OFF_LIST,${arg#*=}" ;;
+        --enable=*)  ON_LIST="$ON_LIST,${arg#*=}" ;;
         -y|--yes)    ASSUME_YES=1 ;;
         --uninstall) UNINSTALL=1 ;;
         --restore)   RESTORE=1 ;;
@@ -99,6 +110,13 @@ for arg in "$@"; do
   ./install.sh --uninstall  put the machine back the way it was before the FIRST
                             install: restores what existed, removes what did not
   ./install.sh --restore    list every install with its date and go back to one
+
+  ./install.sh --components       only choose which components are shown
+  ./install.sh --disable cache    switch components off (a,b,c for several)
+  ./install.sh --enable cache     switch them back on
+
+  These three change one line of the settings and reinstall nothing. Components:
+  git context cache plan effort auto cost 5h 7d billing bmad
 
 Nothing is overwritten without a backup named <file>.pacekeeper-<date>-<time>.bak next
 to the original, and a backup is never overwritten either. Each install also writes a
@@ -143,6 +161,99 @@ yesno() {
     local answer
     answer=$(ask "$1 (y/n)" "$2")
     case "$answer" in [yY]*) return 0 ;; *) return 1 ;; esac
+}
+
+# ---------------------------------------------------------------------- components
+#
+# Every block that can be switched off, by the name DISABLE= uses in the settings file.
+# The folder and the model are not here: a line with neither says nothing about where it is.
+COMPONENTS="git context cache plan effort auto cost 5h 7d billing bmad"
+
+comp_label() {
+    case "$1" in
+        git)     printf 'git branch and status' ;;
+        context) printf 'context bar' ;;
+        cache)   printf 'prompt-cache dot, with the time it stays warm' ;;
+        plan)    printf 'progress of a long plan file' ;;
+        effort)  printf 'reasoning effort' ;;
+        auto)    printf 'unattended /auto run' ;;
+        cost)    printf 'session cost (API users only)' ;;
+        5h)      printf '5-hour window' ;;
+        7d)      printf '7-day window and its pace' ;;
+        billing) printf 'plan name and billing countdown' ;;
+        bmad)    printf 'bmad-loop run and BMAD updates' ;;
+    esac
+}
+
+# The value of a key as the status line reads it: the last line wins, comments are cut.
+conf_value() {
+    [ -f "$CONF" ] || return 0
+    sed -nE "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*([^#]*)\$/\\1/p" "$CONF" 2>/dev/null \
+        | sed 's/[[:space:]]*$//' | tail -1
+}
+
+in_list() { case ",$2," in *",$1,"*) return 0 ;; *) return 1 ;; esac; }
+
+# list_set <list> <name> on|off - prints the DISABLE list with that component on or off. Names this
+# version does not know are carried over: a newer release may have written them.
+list_set() {
+    local out="" n
+    for n in $(printf '%s' "$1" | tr ',' ' '); do
+        if [ "$n" = "$2" ] && [ "$3" = on ]; then continue; fi
+        in_list "$n" "$out" || out="$out,$n"
+    done
+    if [ "$3" = off ] && ! in_list "$2" "$out"; then out="$out,$2"; fi
+    printf '%s' "${out#,}"
+}
+
+is_component() { case " $COMPONENTS " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
+
+show_components() {
+    local i=0 c mark
+    for c in $COMPONENTS; do
+        i=$((i + 1))
+        if in_list "$c" "$DISABLE"; then mark="off"; else mark="${G}on ${N}"; fi
+        printf '   %2d) %s  %-8s %s%s%s\n' "$i" "$mark" "$c" "$DIM" "$(comp_label "$c")" "$N"
+    done
+}
+
+# A list that is toggled until the answer is empty. Nothing changes by pressing Enter, so
+# re-running the installer keeps the choices made last time.
+choose_components() {
+    local reply word name i c
+    while :; do
+        show_components
+        reply=$(ask "   Numbers or names to switch on/off, Enter when done" "done")
+        [ "$reply" = "done" ] && return 0
+        for word in $(printf '%s' "$reply" | tr -c 'a-zA-Z0-9\n' ' ' | tr 'A-Z' 'a-z'); do
+            name=""; i=0
+            for c in $COMPONENTS; do
+                i=$((i + 1))
+                if [ "$word" = "$i" ] || [ "$word" = "$c" ]; then name="$c"; fi
+            done
+            if [ -z "$name" ]; then
+                warn "  no component called \"$word\""
+            elif in_list "$name" "$DISABLE"; then
+                DISABLE=$(list_set "$DISABLE" "$name" on)
+            else
+                DISABLE=$(list_set "$DISABLE" "$name" off)
+            fi
+        done
+        say ""
+    done
+}
+
+# An existing settings file is amended key by key, so a renewal date already there survives.
+# grep exits 1 when no line is left, which is fine, and 2 when it could not read the file -
+# and then replacing it would empty it.
+set_key() {
+    local key="$1" value="$2" tmpf="$CONF.tmp.$$" rc=0
+    grep -v "^[[:space:]]*$key[[:space:]]*=" "$CONF" > "$tmpf" 2>/dev/null || rc=$?
+    if [ "$rc" -gt 1 ]; then rm -f "$tmpf"; die "could not read $CONF"; fi
+    if [ -n "$value" ]; then
+        printf '%s=%s\n' "$key" "$value" >> "$tmpf"
+    fi
+    mv -f "$tmpf" "$CONF" || die "could not write $CONF"
 }
 
 # ------------------------------------------------------------------ safety helpers
@@ -380,6 +491,43 @@ if [ "$UNINSTALL" = 1 ] || [ "$RESTORE" = 1 ]; then
     exit 0
 fi
 
+# ----------------------------------------------------------- components, on their own
+#
+# The second way to change a component: no reinstall, no other question. It runs before the
+# preflight because it needs none of it - not jq, not the network - and it touches one line of
+# one file.
+if [ "$COMPONENTS_ONLY" = 1 ] || [ -n "$OFF_LIST$ON_LIST" ]; then
+    [ "$CLAUDE_DIR" = "$HOME/.claude" ] || die "CLAUDE_CONFIG_DIR is set to $CLAUDE_DIR, and the settings live only in ~/.claude. Unset it and re-run."
+    [ -f "$CLAUDE_DIR/statusline.sh" ] || die "not installed here yet - run ./install.sh first, it asks which components you want"
+    refuse_symlinks
+    # Every name is checked before anything is written: half of a list applied is a surprise.
+    for c in $(printf '%s,%s' "$OFF_LIST" "$ON_LIST" | tr ',' ' '); do
+        is_component "$c" || die "no component called \"$c\". They are: $COMPONENTS"
+    done
+    for c in $(printf '%s' "$OFF_LIST" | tr ',' ' '); do
+        if in_list "$c" "$ON_LIST"; then die "$c is in both --disable and --enable"; fi
+    done
+    DISABLE=$(conf_value DISABLE | tr -d '[:space:]')
+    for c in $(printf '%s' "$OFF_LIST" | tr ',' ' '); do DISABLE=$(list_set "$DISABLE" "$c" off); done
+    for c in $(printf '%s' "$ON_LIST" | tr ',' ' ');  do DISABLE=$(list_set "$DISABLE" "$c" on); done
+    if [ "$COMPONENTS_ONLY" = 1 ]; then
+        if [ "$HAVE_TTY" = 0 ] || [ "$ASSUME_YES" = 1 ]; then
+            die "--components asks on a terminal. Without one, use --disable and --enable."
+        fi
+        step "Components"
+        choose_components
+    fi
+    touch "$CONF"
+    backup_file subscription.conf
+    set_key DISABLE "$DISABLE"
+    chmod 600 "$CONF" 2>/dev/null || true
+    step "Components now"
+    show_components
+    say ""
+    say "  Written to $CONF - it takes effect on the next redraw."
+    exit 0
+fi
+
 # ------------------------------------------------------------------------ preflight
 step "Checking what is here"
 
@@ -462,12 +610,18 @@ if [ -n "$existing" ]; then
 fi
 
 # ------------------------------------------------------------------------ questions
-UI_LANG="auto"
-DISABLE=""
+# THE DEFAULTS ARE THE ANSWERS GIVEN LAST TIME. The installer is also the way to change one
+# component, so pressing Enter through the rest must not switch anything else: with factory
+# defaults a re-run turned publishing off and forgot every disabled block.
+UI_LANG=$(conf_value UI_LANG); UI_LANG=${UI_LANG:-auto}
+DISABLE=$(conf_value DISABLE | tr -d '[:space:]')
 # OFF BY DEFAULT, and it takes a deliberate yes to turn on. Those files carry paths,
 # session identifiers and usage figures, and they are read by whatever the user points
 # at them. Default-on data publication is not a default anybody chose.
-PUBLISH="no"
+PUBLISH="no"; publish_default="n"
+if [ "$(conf_value PUBLISH_STATE)" = yes ]; then publish_default="y"; fi
+renewal_default="y"
+if [ -n "$(conf_value RENEWAL_DAY)$(conf_value RENEWAL)" ]; then renewal_default="n"; fi
 RENEWAL_DAY=""
 RENEWAL_TIME=""
 
@@ -486,7 +640,7 @@ if [ "$ASSUME_YES" = 0 ]; then
     say ""
     say "${B}1. Language${N}"
     say "   Labels only — everything else is the same. Detected from your locale: ${B}$detected${N}."
-    UI_LANG=$(ask "   auto / en / it / fr / de / es / ja / zh" "auto")
+    UI_LANG=$(ask "   auto / en / it / fr / de / es / ja / zh" "$UI_LANG")
 
     say ""
     say "${B}2. Billing countdown${N}"
@@ -500,7 +654,10 @@ if [ "$ASSUME_YES" = 0 ]; then
     say "   ${DIM}  Without it the countdown says \"today\" for the whole day instead of${N}"
     say "   ${DIM}  flipping at the exact hour.${N}"
     say ""
-    if yesno "   Set it up now?" "y"; then
+    if [ "$renewal_default" = n ]; then
+        say "   Already set up here: answering no keeps it."
+    fi
+    if yesno "   Set it up now?" "$renewal_default"; then
         RENEWAL_DAY=$(ask "   Day of the month you are billed (1-31)" "")
         case "$RENEWAL_DAY" in
             ''|*[!0-9]*) RENEWAL_DAY=""; warn "  not a number — skipping the countdown" ;;
@@ -517,7 +674,7 @@ if [ "$ASSUME_YES" = 0 ]; then
                 *) RENEWAL_TIME=""; warn "  not HH:MM — leaving the time out" ;;
             esac
         fi
-    else
+    elif [ "$renewal_default" = y ]; then
         say ""
         say "   ${DIM}You can let Claude Code find it for you later. Paste this into a session:${N}"
         say "   ${DIM}  Find my Claude.ai subscription renewal date and time from my most${N}"
@@ -527,15 +684,10 @@ if [ "$ASSUME_YES" = 0 ]; then
     fi
 
     say ""
-    say "${B}3. Optional blocks${N}"
-    say "   All on by default. Each one hides itself anyway when it has nothing to say."
-    yesno "   git branch and status?"            "y" || DISABLE="$DISABLE,git"
-    yesno "   prompt-cache warm/cold timer?"     "y" || DISABLE="$DISABLE,cache"
-    yesno "   progress of a long plan file?"     "y" || DISABLE="$DISABLE,plan"
-    if command -v bmad-loop >/dev/null 2>&1; then
-        yesno "   bmad-loop run status?"         "y" || DISABLE="$DISABLE,bmad"
-    fi
-    DISABLE="${DISABLE#,}"
+    say "${B}3. Components${N}"
+    say "   What the line shows. Each one hides itself anyway when it has nothing to say."
+    say "   Change your mind later with ./install.sh --components."
+    choose_components
 
     say ""
     say "${B}4. Write the quota numbers to disk? ${DIM}(off unless you say yes)${N}"
@@ -549,7 +701,7 @@ if [ "$ASSUME_YES" = 0 ]; then
     say "   One small file, ~/.claude/quota-origin, is written either way - four numbers,"
     say "   no paths and no session ids. Without it the line cannot tell a shortened"
     say "   weekly window from a full one, which is the thing it exists to notice."
-    if yesno "   Write them?" "n"; then
+    if yesno "   Write them?" "$publish_default"; then
         PUBLISH="yes"
     fi
 fi
@@ -635,7 +787,7 @@ for f in $FILES; do
         die "could not install $f — the machine was put back"
     fi
 done
-chmod +x "$CLAUDE_DIR/statusline.sh" "$CLAUDE_DIR/pacekeeper-quota"
+chmod +x "$CLAUDE_DIR/statusline.sh" "$CLAUDE_DIR/pacekeeper-quota" "$CLAUDE_DIR/bmad-versions.sh"
 say "  four files copied into $CLAUDE_DIR"
 
 # settings.json — merged, never rewritten from scratch: everything else in there belongs
@@ -659,17 +811,8 @@ if ! mv -f "$tmp_settings" "$SETTINGS"; then
 fi
 say "  settings.json points at the status line"
 
-# The config file. An existing one is amended key by key, so a renewal date already there
-# survives a re-run. It is in the manifest, so it can be restored too.
+# The config file. It is in the manifest, so it can be restored too.
 touch "$CONF"
-set_key() {
-    local key="$1" value="$2" tmpf="$CONF.tmp.$$"
-    grep -v "^[[:space:]]*$key[[:space:]]*=" "$CONF" > "$tmpf" 2>/dev/null || true
-    if [ -n "$value" ]; then
-        printf '%s=%s\n' "$key" "$value" >> "$tmpf"
-    fi
-    mv -f "$tmpf" "$CONF"
-}
 if [ "$ASSUME_YES" = 0 ]; then
     set_key UI_LANG "$UI_LANG"
     set_key DISABLE "$DISABLE"
@@ -722,3 +865,4 @@ step "Done"
 say "  Open a new Claude Code session, or run ${B}/config${N} in one already open."
 say "  Settings live in ${B}$CONF${N} and take effect on the next redraw."
 say "  To undo: ${B}./install.sh --uninstall${N}"
+say "  To switch a component off or on: ${B}./install.sh --components${N}"

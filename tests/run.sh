@@ -85,6 +85,24 @@ PY
         "        [01][0-9]:[0-5][0-9]|2[0-3]:[0-5][0-9]) ;;" \
         "        *:*) ;;"
 
+    prove_one "a disabled cache dot is drawn anyway" statusline.sh \
+        "if ! pk_off cache && [ -n" \
+        "if [ -n"
+
+    prove_one "a re-run forgets the components switched off" install.sh \
+        "DISABLE=\$(conf_value DISABLE | tr -d '[:space:]')
+# OFF BY DEFAULT" \
+        "DISABLE=\"\"
+# OFF BY DEFAULT"
+
+    prove_one "a re-run turns publishing off" install.sh \
+        "if [ \"\$(conf_value PUBLISH_STATE)\" = yes ]; then" \
+        "if false; then"
+
+    prove_one "the piped install loses the executable bit of the fetcher" install.sh \
+        "\"\$CLAUDE_DIR/pacekeeper-quota\" \"\$CLAUDE_DIR/bmad-versions.sh\"" \
+        "\"\$CLAUDE_DIR/pacekeeper-quota\""
+
     prove_one "an unpriced model no longer abandons the sum" statusline.sh \
         "                    unknown = True" \
         "                    unknown = False"
@@ -1984,7 +2002,9 @@ while [ \$# -gt 0 ]; do
 done
 f="$REPO/\${url##*/}"
 [ -f "\$f" ] || exit 22
-if [ -n "\$out" ]; then cp "\$f" "\$out"; else cat "\$f"; fi
+# cat, never cp: the real curl creates a plain 644 file, and a cp would carry over the
+# executable bit of this checkout, which is how the missing chmod (I10d) went unseen.
+if [ -n "\$out" ]; then cat "\$f" > "\$out"; else cat "\$f"; fi
 SHIM
 chmod +x "$pipeshim/curl"
 h=$(new_home); mkdir -p "$h/empty"
@@ -1993,6 +2013,143 @@ equals "I10 piped into bash, as the README says, it installs" "0" "$?"
 hasnt "I10b and it did not die on its own location" "unbound variable" "$(cat "$h/install.log")"
 cmp -s "$REPO/statusline.sh" "$h/.claude/statusline.sh" && ok \
     || bad "I10c the fetched status line is the one installed" "identical" "different or absent"
+# The status line starts the version fetcher only if it is executable: without the bit the
+# update notice freezes on the last versions it knew, with no error anywhere.
+for f in statusline.sh pacekeeper-quota bmad-versions.sh; do
+    [ -x "$h/.claude/$f" ] && ok || bad "I10d $f is executable after a piped install" "executable" "not executable"
+done
+
+# ==================================================================== the components
+section "Components: chosen at install, changed by running the installer again"
+
+# Every name the installer offers is one the status line obeys. `plan` and `cost` were
+# documented, and `plan` was even asked about, while nothing in the script read them.
+for c in $(sed -n 's/^COMPONENTS="\(.*\)"$/\1/p' "$INST"); do
+    grep -q "pk_off $c\b" "$SL" && ok || bad "C1  the status line obeys DISABLE=$c" "pk_off $c" "nothing"
+done
+
+# A transcript with a cache written a moment ago, so the dot has something to say.
+cache_home() {
+    local h; h=$(new_home)
+    cp "$REPO/statusline-cache.py" "$h/.claude/"
+    python3 - "$h/t.jsonl" <<'PY'
+import datetime, json, sys
+t = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.000Z')
+u = {'input_tokens': 5, 'output_tokens': 5, 'cache_read_input_tokens': 900,
+     'cache_creation_input_tokens': 100,
+     'cache_creation': {'ephemeral_1h_input_tokens': 100, 'ephemeral_5m_input_tokens': 0}}
+rows = [{'type': 'user', 'timestamp': t, 'message': {'role': 'user', 'content': 'x'}},
+        {'type': 'assistant', 'timestamp': t, 'requestId': 'r1',
+         'message': {'id': 'm1', 'model': 'claude-opus-4-8', 'usage': u}}]
+open(sys.argv[1], 'w').write(''.join(json.dumps(r) + '\n' for r in rows))
+PY
+    printf '%s' "$h"
+}
+h=$(cache_home); render "$h" "$(payload 22.5 41.2 "" "" "$h/t.jsonl")"
+has   "C2  the cache dot is drawn by default"        "cache ⬤" "$L1"
+conf "$h" "DISABLE=cache"; render "$h" "$(payload 22.5 41.2 "" "" "$h/t.jsonl")"
+hasnt "C2b DISABLE=cache takes the dot and its time" "⬤" "$L1"; quiet "C2b"
+has   "C2c and leaves its neighbours alone"          "12%" "$L1"
+has   "C2d including line 2"                         "7d" "$L2"
+
+h=$(new_home)
+render "$h" "$(payload 22.5 41.2)"
+has "C3  before: context" "12%" "$L1"; has "C3  before: effort" "[high]" "$L1"
+has "C3  before: 5h" "5h left" "$L2"; has "C3  before: 7d" "7d" "$L2"; has "C3  before: billing" "Max 5x" "$L2"
+conf "$h" "DISABLE=context"; render "$h" "$(payload 22.5 41.2)"; hasnt "C3b context off" "12%" "$L1"; quiet "C3b"
+conf "$h" "DISABLE=effort";  render "$h" "$(payload 22.5 41.2)"; hasnt "C3c effort off" "[high]" "$L1"
+conf "$h" "DISABLE=5h";      render "$h" "$(payload 22.5 41.2)"; hasnt "C3d 5h off" "5h left" "$L2"; has "C3d and 7d stays" "7d" "$L2"
+conf "$h" "DISABLE=7d";      render "$h" "$(payload 22.5 41.2)"; hasnt "C3e 7d off, pace included" "7d" "$L2"; has "C3e and 5h stays" "5h left" "$L2"
+COLUMNS=40 render "$h" "$(payload 22.5 41.2)";                   hasnt "C3f nor on a narrow terminal" "7d" "$OUT"
+conf "$h" "DISABLE=billing"; render "$h" "$(payload 22.5 41.2)"; hasnt "C3g billing off" "Max 5x" "$L2"
+conf "$h" "DISABLE=5h,7d,billing"; render "$h" "$(payload 22.5 41.2)"; equals "C3h line 2 gone when all of it is off" "1" "$NLINES"; quiet "C3h"
+
+h=$(new_home); mkdir -p "$h/.claude/plans/piani-in-corso/x"
+printf '**Status:** in progress\n\n## Piece 1\n\n- [x] one\n- [ ] two\n' > "$h/.claude/plans/piani-in-corso/x/PLAN.md"
+render "$h" "$(payload 22.5 41.2)";                       has   "C4  a plan is drawn" "⛭" "$L1"
+conf "$h" "DISABLE=plan"; render "$h" "$(payload 22.5 41.2)"; hasnt "C4b DISABLE=plan takes it off" "⛭" "$L1"; quiet "C4b"
+
+h=$(cache_home); render "$h" "$(payload "" "" "" "" "$h/t.jsonl")"; has   "C5  an API user sees the cost" "≈" "$L1"
+conf "$h" "DISABLE=cost"; render "$h" "$(payload "" "" "" "" "$h/t.jsonl")"; hasnt "C5b DISABLE=cost takes it off" "≈" "$L1"
+
+# --- the installer, without a terminal ---
+h=$(new_home)
+install_into "$h" --disable cache; [ "$?" -ne 0 ] && ok || bad "C6  --disable before any install is refused" "non-zero" "0"
+conf "$h" "$(printf '# mine\nRENEWAL_DAY=3\nPUBLISH_STATE=yes\n')"
+install_into "$h" --yes
+cp "$h/.claude/settings.json" "$h/settings.before"
+install_into "$h" --disable cache
+equals "C7  --disable exits clean" "0" "$?"
+c7=$(cat "$h/.claude/subscription.conf")
+has "C7b it writes the line" "DISABLE=cache" "$c7"
+has "C7c and keeps the rest" "$(printf '# mine\nRENEWAL_DAY=3\nPUBLISH_STATE=yes')" "$c7"
+cmp -s "$h/settings.before" "$h/.claude/settings.json" && ok || bad "C7d settings.json is not touched" "identical" "changed"
+ls "$h/.claude" | grep -q '^subscription.conf.pacekeeper-.*bak$' && ok || bad "C7e the settings are backed up first" "a .bak" "none"
+install_into "$h" --disable git,cache
+has   "C8  twice does not double it" "DISABLE=cache,git" "$(cat "$h/.claude/subscription.conf")"
+install_into "$h" --enable cache
+equals "C8b --enable takes out one name" "DISABLE=git" "$(grep DISABLE "$h/.claude/subscription.conf")"
+install_into "$h" --yes
+equals "C8c an update with --yes keeps it" "DISABLE=git" "$(grep DISABLE "$h/.claude/subscription.conf")"
+install_into "$h" --enable=git
+grep -q DISABLE "$h/.claude/subscription.conf" && bad "C8d nothing off, no line" "absent" "present" || ok
+install_into "$h" --disable cache,nonsense
+[ "$?" -ne 0 ] && ok || bad "C9  an unknown name is refused" "non-zero" "0"
+grep -q DISABLE "$h/.claude/subscription.conf" && bad "C9b and none of the list is applied" "absent" "present" || ok
+conf "$h" "$(printf 'DISABLE=git, fromthefuture\n')"
+install_into "$h" --disable cache
+equals "C10 spaces are cleaned, unknown names carried over" "DISABLE=git,fromthefuture,cache" "$(cat "$h/.claude/subscription.conf")"
+
+# --- the installer, with a terminal ---
+# A pseudo-terminal, because the questions are read from /dev/tty and nothing less reaches
+# them. $1 home, $2 the answers, one per question, separated by |; the rest is arguments.
+answer_into() {
+    local home="$1" answers="$2"; shift 2
+    HOME="$home" PATH="$shim:$PATH" python3 - "$answers" sh "$INST" "$@" > "$home/install.log" 2>&1 <<'PY'
+import os, pty, select, sys, time
+answers = sys.argv[1].split('|')
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp(sys.argv[2], sys.argv[2:])
+buf, end = b'', time.time() + 60
+while time.time() < end:
+    if not select.select([fd], [], [], 1)[0]:
+        continue
+    try:
+        data = os.read(fd, 4096)
+    except OSError:
+        break
+    if not data:
+        break
+    os.write(1, data)
+    buf += data
+    # Every question ends with its default in brackets and a space: `[y]\x1b[0m `.
+    if buf.endswith((b']\x1b[0m ', b'] ')):
+        buf = b''
+        os.write(fd, (answers.pop(0) if answers else '').encode() + b'\n')
+else:
+    os.kill(pid, 9)
+sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) if hasattr(os, 'waitstatus_to_exitcode') else os.waitpid(pid, 0)[1] >> 8)
+PY
+}
+h=$(new_home)
+answer_into "$h" "en|n|3 effort|bogus||n"
+equals "C11 a first install asks, and exits clean" "0" "$?"
+has    "C11b it offers the cache among the components" "prompt-cache dot" "$(cat "$h/install.log")"
+has    "C11c an unknown answer is named" "no component called" "$(cat "$h/install.log")"
+equals "C11d a number and a name both work" "DISABLE=cache,effort" "$(grep DISABLE "$h/.claude/subscription.conf")"
+
+# Enter through everything: not one setting of the previous install may move.
+conf "$h" "$(printf 'RENEWAL_DAY=3\nUI_LANG=de\nDISABLE=cache\nPUBLISH_STATE=yes\n')"
+answer_into "$h" ""
+equals "C12 a re-run with Enter everywhere exits clean" "0" "$?"
+equals "C12b and changes nothing" "$(printf 'RENEWAL_DAY=3\nUI_LANG=de\nDISABLE=cache\nPUBLISH_STATE=yes')" "$(cat "$h/.claude/subscription.conf")"
+answer_into "$h" "y|||git"
+equals "C12c a re-run adds one component to those off" "DISABLE=cache,git" "$(grep DISABLE "$h/.claude/subscription.conf")"
+has    "C12d and leaves publishing on" "PUBLISH_STATE=yes" "$(cat "$h/.claude/subscription.conf")"
+answer_into "$h" "cache" --components
+equals "C13 --components switches one back on" "DISABLE=git" "$(grep DISABLE "$h/.claude/subscription.conf")"
+hasnt  "C13b and asks nothing else" "Language" "$(cat "$h/install.log")"
 
 # ================================================================== autonomous mode
 section "Autonomous mode: presence and the level it was set to"

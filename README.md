@@ -43,7 +43,7 @@ Or, without cloning — note the **version tag**, not a branch, so what you inst
 that was actually tried rather than whatever was pushed a minute ago:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Polloinfilzato/pacekeeper/v1.4.14/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/Polloinfilzato/pacekeeper/v1.4.15/install.sh | bash
 ```
 
 The questions still work through a pipe: they are read from your terminal, not from standard
@@ -57,7 +57,16 @@ into `~/.claude`: the status line, its two helpers, and `pacekeeper-quota`.
 ./install.sh --yes        # take every default, ask nothing
 ./install.sh --uninstall  # put the machine back the way it was before the first install
 ./install.sh --restore    # list every backup with its date and pick one
+
+./install.sh --components       # only choose which components are shown
+./install.sh --disable cache    # switch components off (a,b,c for several)
+./install.sh --enable cache     # switch them back on
 ```
+
+One of the questions is **which components you want**: a numbered list, where a number or a name
+switches one off or on. The last three commands change that choice later without reinstalling
+anything — the component stays in the code, it is just not drawn — and they work through the pipe
+too, with `| bash -s -- --disable cache`. The names are in [Configuration](#configuration).
 
 **Nothing is overwritten without a backup**, named `<file>.pacekeeper-<date>-<time>.bak` next to
 the original, and a backup is never overwritten either — not even by another backup taken in the
@@ -97,7 +106,7 @@ honestly be offered: an update could take any of these numbers away without warn
 The same command, at the newer tag — the installer is the updater:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Polloinfilzato/pacekeeper/v1.4.14/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/Polloinfilzato/pacekeeper/v1.4.15/install.sh | bash
 ```
 
 or, from a clone, `git pull && ./install.sh`. What happens on a machine that already has it:
@@ -105,8 +114,8 @@ or, from a clone, `git pull && ./install.sh`. What happens on a machine that alr
 - it notices a status line is configured (yours), backs it up like any other file, and asks
   before replacing it — that is the update; answer yes;
 - **your settings survive.** `~/.claude/subscription.conf` is amended key by key, never rewritten:
-  the renewal date stays (leave the question blank), and the four questions are asked again — the
-  defaults offered are the factory ones, not your previous answers, so answer as you did before.
+  the four questions are asked again with your previous answers as the defaults, so Enter keeps
+  each one as it was.
   With `--yes` nothing is asked and nothing of yours is changed — an update with `--yes` is a
   two-second, no-questions refresh of the five files;
 - the runtime state (`quota-origin`, the shared snapshot) is left where it is, so the line does not
@@ -596,7 +605,8 @@ RENEWAL_TIME=15:41     # local time of the charge — optional, but it makes "to
 # TIER=Max 5x          # override the plan name; normally it is read from your account
 UI_LANG=auto           # en | it | fr | de | es | ja | zh | auto (from your locale) — the labels
 PUBLISH_STATE=no       # yes = write the quota numbers to disk for other tools (see the sensor section)
-# DISABLE=git,cache    # blocks to switch off: git, cache, plan, bmad, cost, auto
+# DISABLE=git,cache    # components to switch off: git, context, cache, plan, effort, auto,
+#                      # cost, 5h, 7d, billing, bmad (or use ./install.sh --components)
 # RESET_AT_RENEWAL=2027-03-14  # the weekly counter restarts at THAT renewal (a plan change)
 ```
 

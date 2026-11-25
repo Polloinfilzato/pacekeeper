@@ -391,7 +391,8 @@ fi
 # behaves exactly as it did before, which is the requirement for handing it to anyone.
 #   UI_LANG=it|en|fr|de|es|ja|zh|auto   language of the labels (auto = from the locale)
 #   PUBLISH_STATE=yes|no write the quota numbers to file for other tools
-#   DISABLE=a,b,c        blocks to switch off: git,cache,plan,bmad,cost,auto
+#   DISABLE=a,b,c        blocks to switch off: git,context,cache,plan,effort,auto,cost,
+#                        5h,7d,billing,bmad (install.sh asks, and --disable changes it)
 #   RESET_AT_RENEWAL=YYYY-MM-DD  the weekly counter is known to restart at that renewal
 #                        (a plan change does it); see "A RESTART ANNOUNCED IN ADVANCE"
 # OFF unless the config says exactly `yes`. It used to default to "yes", with only the
@@ -2375,6 +2376,14 @@ pk_visible() {
     printf '%s' "$(( ${#_s} + ${#_wide} ))"
 }
 
+# SWITCHED OFF HERE, AFTER THE ARITHMETIC. A hidden window is still measured: the restart
+# detection, the shared reading and the published numbers do not depend on what is drawn.
+# The pace of the week is part of the week, and goes with it.
+pk_off context && context_info=""
+pk_off 5h && five_block=""
+pk_off 7d && { week_block=""; week_block_noshare=""; week_pace_block=""; }
+pk_off billing && renew_block=""
+
 sep="${GRAY}   │   "
 _sep_w=7          # "   │   " on screen
 _indent="  "
@@ -2465,7 +2474,7 @@ fi
 # than shown misleadingly; it stays visible only for a pure pay-per-use API key, where it
 # really is what the session cost.
 cost_info=""
-if [ "$is_subscriber" = false ] && [ -n "$transcript_path" ] && [ "$transcript_path" != "null" ] && [ -f "$transcript_path" ]; then
+if ! pk_off cost && [ "$is_subscriber" = false ] && [ -n "$transcript_path" ] && [ "$transcript_path" != "null" ] && [ -f "$transcript_path" ]; then
     # Quoted heredoc, for the reason written over the renewal block.
     cost=$(python3 - "$transcript_path" 2>/dev/null <<'PY' || echo "0"
 import json, sys
@@ -2607,6 +2616,7 @@ plan_info=""
 # result does not depend on the order of the glob.
 _plan_files=()
 for _pd in "$HOME"/.claude/plans/piani-in-corso/*/; do
+    pk_off plan && break
     [ -d "$_pd" ] || continue
     for _pn in PIANO.md PLAN.md; do
         if [ -f "$_pd$_pn" ]; then _plan_files+=("$_pd$_pn"); break; fi
@@ -2845,7 +2855,7 @@ fi
 
 # --- Effort (the reasoning effort level, already read at the top) ---
 effort_info=""
-if [ -n "$effort_level" ]; then
+if ! pk_off effort && [ -n "$effort_level" ]; then
     effort_info=" ${GRAY}[${effort_level}]${RESET}"
 fi
 
