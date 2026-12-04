@@ -7,6 +7,7 @@
 # that the status line reads for free:
 #
 #     ~/.claude/bmad-versions        stamp=… loop_latest=… method_latest=… method_next=…
+#                                    loop_releases=… method_releases=…  (comma lists)
 #
 # The status line never calls the network and never waits for this. When the file is
 # missing or old it simply shows nothing about updates — which is the behaviour every
@@ -61,6 +62,21 @@ tag_to_version() {
     esac
 }
 
+# A list of published versions, one per line on stdin -> the FINAL releases only, comma
+# separated, each one filtered like any other version. Prereleases are left out on purpose:
+# the status line counts how many releases a project is behind, and bmad-method has
+# published about three prereleases for every release (525 versions, 128 final, measured
+# 2026-12-04) - counted, they would turn "3 behind" into "40 behind" and say nothing.
+releases_list() {
+    local v out=""
+    while IFS= read -r v; do
+        v=$(tag_to_version "$v")
+        case "$v" in ''|*-*) continue ;; esac
+        out="${out:+$out,}$v"
+    done
+    printf '%s' "$out"
+}
+
 # --------------------------------------------------------------------- the self-test
 # It does NOT touch the network: a test that needs the internet fails for reasons that
 # have nothing to do with the code, and then gets switched off. What is proved here is
@@ -81,6 +97,9 @@ if [ "${SELFTEST:-0}" = 1 ]; then
     ck "tag-spazzatura" ""       "$(tag_to_version 'main; rm -rf /')"
     ck "tag-vuoto"      ""       "$(tag_to_version '')"
     ck "npm-prerelease" "6.11.1-next.44" "$(tag_to_version 6.11.1-next.44)"
+    ck "lista-esiste"   "si" "$(type -t releases_list >/dev/null 2>&1 && echo si || echo NO)"
+    ck "lista-rilasci"  "7.0.0,7.1.0" "$(printf 'v7.0.0\n7.1.0-next.2\n\n7.1.0\nx;y\n' | releases_list)"
+    ck "lista-intatta"  "7.0.0,7.1.0,7.2.0" "$(printf '%s\n' 7.0.0,7.1.0,7.2.0 | tr ',' '\n' | releases_list)"
     printf 'casi=%d falliti=%d\n' "$RUN" "$FAIL"
     [ "$FAIL" = 0 ] || exit 1
     exit 0
@@ -116,6 +135,8 @@ if command -v timeout >/dev/null 2>&1; then CAP="timeout $NET_TIMEOUT"
 elif command -v gtimeout >/dev/null 2>&1; then CAP="gtimeout $NET_TIMEOUT"; fi
 
 loop_latest=""; method_latest=""; method_next=""; loop_installed=""
+loop_releases=""; method_releases=""
+
 
 # --- bmad-loop: upstream's newest RELEASE tag ---------------------------------------
 # `gh` first because it carries the user's own credentials and is not rate-limited into
@@ -129,12 +150,28 @@ if [ -z "$loop_latest" ] && command -v curl >/dev/null 2>&1; then
         "https://api.github.com/repos/$UPSTREAM/releases/latest" 2>/dev/null \
         | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1)")
 fi
+# Every published release, so the status line can say how many an install is behind.
+# Drafts and releases marked as prereleases are skipped; a hundred is more than the
+# project has ever published (29 final releases on 2026-12-04).
+if command -v gh >/dev/null 2>&1; then
+    loop_releases=$($CAP gh api "repos/$UPSTREAM/releases?per_page=100" \
+        --jq '.[] | select(.draft | not) | select(.prerelease | not) | .tag_name' 2>/dev/null | releases_list)
+fi
+# The curl fallback reads the same flags through jq (which the installer requires): a
+# release GitHub marks as a prerelease has no hyphen in its tag more often than not.
+if [ -z "$loop_releases" ] && command -v curl >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
+    loop_releases=$(curl -fsSL --max-time "$NET_TIMEOUT" \
+        "https://api.github.com/repos/$UPSTREAM/releases?per_page=100" 2>/dev/null \
+        | jq -r '.[] | select(.draft | not) | select(.prerelease | not) | .tag_name' 2>/dev/null | releases_list)
+fi
 
 # --- BMAD Method: both npm channels --------------------------------------------------
 if command -v npm >/dev/null 2>&1; then
     _tags=$($CAP npm view "$NPM_PKG" dist-tags --json 2>/dev/null)
     method_latest=$(tag_to_version "$(printf '%s' "$_tags" | sed -n 's/.*"latest"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1)")
     method_next=$(tag_to_version   "$(printf '%s' "$_tags" | sed -n 's/.*"next"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p'   | head -n1)")
+    method_releases=$($CAP npm view "$NPM_PKG" versions --json 2>/dev/null \
+        | tr -d '[]" \r' | tr ',' '\n' | releases_list)
 fi
 
 # --- the fallback reading of the INSTALLED loop --------------------------------------
@@ -148,17 +185,23 @@ fi
 # cache aged out — and the status line had no way to tell "there is nothing newer" from
 # "nobody could ask". Each field falls back to what is already on disk, individually.
 if [ -r "$OUT" ]; then
-    _p_loop=""; _p_m_latest=""; _p_m_next=""
+    _p_loop=""; _p_m_latest=""; _p_m_next=""; _p_loop_rel=""; _p_m_rel=""
     while IFS='=' read -r _k _v; do
         case "$_k" in
             loop_latest)   _p_loop=$_v ;;
             method_latest) _p_m_latest=$_v ;;
             method_next)   _p_m_next=$_v ;;
+            loop_releases)   _p_loop_rel=$_v ;;
+            method_releases) _p_m_rel=$_v ;;
         esac
     done < "$OUT"
     [ -z "$loop_latest" ]   && loop_latest=$(tag_to_version "$_p_loop")
     [ -z "$method_latest" ] && method_latest=$(tag_to_version "$_p_m_latest")
     [ -z "$method_next" ]   && method_next=$(tag_to_version "$_p_m_next")
+    # The trailing newline is not decoration: `read` drops a last line that has none, and
+    # without it every failed fetch cost the cached list its newest release.
+    [ -z "$loop_releases" ]   && loop_releases=$(printf '%s\n' "$_p_loop_rel" | tr ',' '\n' | releases_list)
+    [ -z "$method_releases" ] && method_releases=$(printf '%s\n' "$_p_m_rel" | tr ',' '\n' | releases_list)
 fi
 
 if [ -z "$loop_latest" ] && [ -z "$method_latest" ] && [ -z "$method_next" ]; then
@@ -174,6 +217,8 @@ _dir=${OUT%/*}
     printf 'loop_installed=%s\n' "$loop_installed"
     printf 'method_latest=%s\n'  "$method_latest"
     printf 'method_next=%s\n'    "$method_next"
+    printf 'loop_releases=%s\n'   "$loop_releases"
+    printf 'method_releases=%s\n' "$method_releases"
 } > "$OUT.tmp.$$" 2>/dev/null && mv -f "$OUT.tmp.$$" "$OUT" 2>/dev/null
 
 [ "$PRINT" = 1 ] && cat "$OUT"

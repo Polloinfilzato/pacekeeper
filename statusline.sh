@@ -483,6 +483,7 @@ it)
     T_DEFERRED="rinviati";  T_GRACEFUL="stop a fine storia"
     T_CACHE="cache"
     T_AUTO_PRESENT="presente"; T_AUTO_ABSENT="assente"
+    T_BEHIND="%s indietro"
     ;;
 fr)
     T_LEFT="reste";        T_RESETS="reset dans";     T_STILL="auj. encore"
@@ -496,6 +497,7 @@ fr)
     T_DEFERRED="reportés";  T_GRACEFUL="arrêt en fin de story"
     T_CACHE="cache"
     T_AUTO_PRESENT="présent"; T_AUTO_ABSENT="absent"
+    T_BEHIND="%s de retard"
     ;;
 de)
     T_LEFT="übrig";        T_RESETS="Reset in";       T_STILL="heute noch"
@@ -509,6 +511,7 @@ de)
     T_DEFERRED="verschoben"; T_GRACEFUL="Stopp nach der Story"
     T_CACHE="Cache"
     T_AUTO_PRESENT="anwesend"; T_AUTO_ABSENT="abwesend"
+    T_BEHIND="%s zurück"
     ;;
 es)
     T_LEFT="queda";        T_RESETS="se reinicia en"; T_STILL="hoy aún"
@@ -522,6 +525,7 @@ es)
     T_DEFERRED="aplazados"; T_GRACEFUL="parar al final de la story"
     T_CACHE="caché"
     T_AUTO_PRESENT="presente"; T_AUTO_ABSENT="ausente"
+    T_BEHIND="%s atrás"
     ;;
 ja)
     T_LEFT="残り";         T_RESETS="リセットまで";   T_STILL="今日あと"
@@ -535,6 +539,7 @@ ja)
     T_DEFERRED="件保留";   T_GRACEFUL="ストーリー終了後に停止"
     T_CACHE="キャッシュ"
     T_AUTO_PRESENT="在席"; T_AUTO_ABSENT="離席"
+    T_BEHIND="%s版遅れ"
     ;;
 zh)
     T_LEFT="剩余";         T_RESETS="距重置";         T_STILL="今日尚余"
@@ -548,6 +553,7 @@ zh)
     T_DEFERRED="项推迟";   T_GRACEFUL="故事结束后停止"
     T_CACHE="缓存"
     T_AUTO_PRESENT="在场"; T_AUTO_ABSENT="离开"
+    T_BEHIND="落后%s版"
     ;;
 *)
     T_LEFT="left";         T_RESETS="resets in";      T_STILL="today still"
@@ -561,6 +567,7 @@ zh)
     T_DEFERRED="deferred";  T_GRACEFUL="stop after story"
     T_CACHE="cache"
     T_AUTO_PRESENT="present";  T_AUTO_ABSENT="away"
+    T_BEHIND="%s behind"
     ;;
 esac
 # Key = the working path made safe for a filename. CAREFUL: in bash ${var: -N} on a
@@ -724,10 +731,11 @@ if [ "$ctx_pct" -gt 0 ] 2>/dev/null; then
         fi
         _cx_base=$(( _cx_win - _cx_out ))
         _cx_point=$(( _cx_base - 13000 ))
-        # The override as parseFloat reads it: "50", "50.5", " 50junk" all count, "abc" does
-        # not. Kept in hundredths, so the arithmetic stays in whole numbers.
+        # The override as parseFloat reads it: "50", "50.5", "+50", " 50junk" all count, "abc"
+        # does not. Kept in hundredths, so the arithmetic stays in whole numbers.
         _cx_v=${CLAUDE_AUTOCOMPACT_PCT_OVERRIDE:-}
         _cx_v=${_cx_v#"${_cx_v%%[![:space:]]*}"}
+        _cx_v=${_cx_v#+}
         if [[ "$_cx_v" =~ ^([0-9]{0,3})(\.([0-9]*))? ]] && [ -n "${BASH_REMATCH[1]}${BASH_REMATCH[3]}" ]; then
             _cx_i=${BASH_REMATCH[1]##+(0)}; _cx_f="${BASH_REMATCH[3]}00"; _cx_f=${_cx_f:0:2}
             _cx_f=${_cx_f#0}
@@ -1807,7 +1815,7 @@ fi
 # deliberately track prereleases (measured 2026-09-05: two of them on 6.10.1-next.12). A
 # project on `next` compared against `latest` is told to move to a version that is not on
 # its channel, every single redraw, for ever. The channel is chosen by what is INSTALLED.
-bmad_upd=""
+bmad_upd=""; _bu_mid=""; _bu_short=""
 _bv_loop_have=""
 _bv_man=""
 if ! pk_off bmad; then
@@ -1850,6 +1858,7 @@ fi
 if [ -n "$_bv_loop_have" ] || [ -n "$_bv_man" ] || command -v bmad-loop >/dev/null 2>&1; then
     _bv_file="$HOME/.claude/bmad-versions"
     _bv_stamp=0; _bv_loop_latest=""; _bv_loop_inst=""; _bv_m_latest=""; _bv_m_next=""
+    _bv_loop_rel=""; _bv_m_rel=""
     if [ -r "$_bv_file" ]; then
         # 🔴 EVERY VALUE IS FILTERED BEFORE IT IS BELIEVED, because every one of them is
         # PRINTED ONTO THE TERMINAL. A version string is digits, letters, dot, dash and
@@ -1859,6 +1868,8 @@ if [ -n "$_bv_loop_have" ] || [ -n "$_bv_man" ] || command -v bmad-loop >/dev/nu
         # terminal escape is not a lesser thing than a shell escape when it is repeated
         # eight times a minute. The file is ours to write and anybody's to tamper with.
         _bv_clean() { case "$1" in ''|*[!0-9A-Za-z._-]*) printf '' ;; *) printf '%s' "$1" ;; esac; }
+        # The release lists are the same characters plus the comma between them.
+        _bv_clean_list() { case "$1" in ''|*[!0-9A-Za-z._,-]*) printf '' ;; *) printf '%s' "$1" ;; esac; }
         while IFS='=' read -r _k _v; do
             case "$_k" in
                 stamp)          _bv_stamp=$(_bv_clean "$_v") ;;
@@ -1866,6 +1877,8 @@ if [ -n "$_bv_loop_have" ] || [ -n "$_bv_man" ] || command -v bmad-loop >/dev/nu
                 loop_installed) _bv_loop_inst=$(_bv_clean "$_v") ;;
                 method_latest)  _bv_m_latest=$(_bv_clean "$_v") ;;
                 method_next)    _bv_m_next=$(_bv_clean "$_v") ;;
+                loop_releases)   _bv_loop_rel=$(_bv_clean_list "$_v") ;;
+                method_releases) _bv_m_rel=$(_bv_clean_list "$_v") ;;
             esac
         done < "$_bv_file"
     fi
@@ -1930,10 +1943,79 @@ if [ -n "$_bv_loop_have" ] || [ -n "$_bv_man" ] || command -v bmad-loop >/dev/nu
         }'
     }
 
+    # How many FINAL releases lie after `have`, up to and including `want`: the "3 behind"
+    # printed next to an update. One awk for the whole list, with the same ordering rules
+    # as pk_newer above (release parts numerically, a prerelease below its own release).
+    # The list holds final releases only, so a project on 6.12.1-next.2 counts 6.12.1 as
+    # one it is missing - which it is. Prints nothing when the list is empty or the count
+    # is zero, so an old cache file without lists simply shows no count.
+    pk_behind() {
+        [ -n "$1" ] && [ -n "$2" ] && [ -n "$3" ] || return 0
+        awk -v a="$1" -v b="$2" -v l="$3" '
+        function cmp(x, y,   xi, xr, xp, yi, yr, yp, n, m, k, i, p, q, xs, ys) {
+            sub(/^[vV]/, "", x); sub(/^[vV]/, "", y)
+            xi = index(x, "-"); xr = xi ? substr(x, 1, xi-1) : x; xp = xi ? substr(x, xi+1) : ""
+            yi = index(y, "-"); yr = yi ? substr(y, 1, yi-1) : y; yp = yi ? substr(y, yi+1) : ""
+            n = split(xr, xs, /[^0-9]+/); m = split(yr, ys, /[^0-9]+/)
+            k = (n > m) ? n : m
+            for (i = 1; i <= k; i++) {
+                p = (i <= n && xs[i] != "") ? xs[i] + 0 : 0
+                q = (i <= m && ys[i] != "") ? ys[i] + 0 : 0
+                if (p < q) return -1
+                if (p > q) return 1
+            }
+            if (xp != "" && yp == "") return -1
+            if (xp == "" && yp != "") return 1
+            if (xp == "" && yp == "") return 0
+            n = split(xp, xs, /[^0-9]+/); m = split(yp, ys, /[^0-9]+/)
+            k = (n > m) ? n : m
+            for (i = 1; i <= k; i++) {
+                p = (i <= n && xs[i] != "") ? xs[i] + 0 : 0
+                q = (i <= m && ys[i] != "") ? ys[i] + 0 : 0
+                if (p < q) return -1
+                if (p > q) return 1
+            }
+            return (xp < yp) ? -1 : ((xp > yp) ? 1 : 0)
+        }
+        BEGIN {
+            n = split(l, v, ","); c = 0
+            for (i = 1; i <= n; i++) {
+                # Only a final release counts, whatever the cache file holds: it is ours to
+                # write and anybody to tamper with, and a stray "7junk" or "7.1.0-next.1"
+                # would otherwise be counted as a release you are missing.
+                if (v[i] !~ /^[vV]?[0-9]+(\.[0-9]+)*$/ || seen[v[i]]++) continue
+                if (cmp(v[i], a) > 0 && cmp(v[i], b) <= 0) c++
+            }
+            if (c > 0) print c
+        }'
+    }
+    # "6.12.4 → 7.2.0 (3 behind)", or without the count when it is not known.
+    # 🔴 THE INSTALLED VERSION IS FILTERED HERE, because it was never printed before: it
+    # comes from the project's own manifest, a file that arrives with any cloned repository,
+    # and an escape sequence hidden in it would reach the terminal on every redraw. Anything
+    # but a version's characters and the notice falls back to naming the target alone.
+    # $5 is how much of it fits: `full` with the count, `mid` without it, `short` the old
+    # `name (target)`. The line is assembled from the widest form that fits the terminal,
+    # because past the right edge Claude Code cuts, it does not wrap.
+    pk_upd_text() {  # $1 name, $2 installed, $3 target, $4 release list, $5 full|mid|short
+        local n
+        case "$2" in
+            ''|*[!0-9A-Za-z._-]*) printf '%s (%s)' "$1" "$3"; return 0 ;;
+        esac
+        [ "${5:-full}" = short ] && { printf '%s (%s)' "$1" "$3"; return 0; }
+        printf '%s %s → %s' "$1" "$2" "$3"
+        [ "${5:-full}" = mid ] && return 0
+        n=$(pk_behind "$2" "$3" "$4")
+        # shellcheck disable=SC2059
+        [ -n "$n" ] && printf " ($T_BEHIND)" "$n"
+    }
+
     # --- bmad-loop: installed version already read above, no process ---
     [ -z "$_bv_loop_have" ] && _bv_loop_have=$_bv_loop_inst
     if pk_newer "$_bv_loop_have" "$_bv_loop_latest"; then
-        bmad_upd="bmad-loop (${_bv_loop_latest})"
+        bmad_upd=$(pk_upd_text bmad-loop "$_bv_loop_have" "$_bv_loop_latest" "$_bv_loop_rel" full)
+        _bu_mid=$(pk_upd_text bmad-loop "$_bv_loop_have" "$_bv_loop_latest" "" mid)
+        _bu_short=$(pk_upd_text bmad-loop "$_bv_loop_have" "$_bv_loop_latest" "" short)
     fi
 
     # --- BMAD Method: per project, from the manifest located above ---
@@ -1964,11 +2046,17 @@ if [ -n "$_bv_loop_have" ] || [ -n "$_bv_man" ] || command -v bmad-loop >/dev/nu
             *)  pk_newer "$_bv_m_have" "$_bv_m_latest" && _bv_m_want=$_bv_m_latest ;;
         esac
         if [ -n "$_bv_m_want" ]; then
-            [ -n "$bmad_upd" ] && bmad_upd="${bmad_upd} · "
-            bmad_upd="${bmad_upd}bmad-method (${_bv_m_want})"
+            [ -n "$bmad_upd" ] && { bmad_upd="${bmad_upd} · "; _bu_mid="${_bu_mid} · "; _bu_short="${_bu_short} · "; }
+            bmad_upd="${bmad_upd}$(pk_upd_text bmad-method "$_bv_m_have" "$_bv_m_want" "$_bv_m_rel" full)"
+            _bu_mid="${_bu_mid}$(pk_upd_text bmad-method "$_bv_m_have" "$_bv_m_want" "" mid)"
+            _bu_short="${_bu_short}$(pk_upd_text bmad-method "$_bv_m_have" "$_bv_m_want" "" short)"
         fi
     fi
-    [ -n "$bmad_upd" ] && bmad_upd="${ORANGE}⬆${GRAY} ${bmad_upd}"
+    if [ -n "$bmad_upd" ]; then
+        bmad_upd="${ORANGE}⬆${GRAY} ${bmad_upd}"
+        _bu_mid="${ORANGE}⬆${GRAY} ${_bu_mid}"
+        _bu_short="${ORANGE}⬆${GRAY} ${_bu_short}"
+    fi
 fi
 
 # The subscription renewal block.
@@ -2512,14 +2600,21 @@ done
 # invisible - you do not upgrade anything mid-run - and it would go unseen for as long as
 # no run happens to be in flight. With neither a run nor an update the line still does not
 # exist at all, which is the whole "least invasive" request.
+# The notice comes in three widths (see pk_upd_text): the widest one that fits is used, and
+# an unknown width means room, as everywhere else on these lines.
 bmad_info=""
-if [ -n "$bmad_block" ] && [ -n "$bmad_upd" ]; then
-    bmad_info="  ${bmad_block}${GRAY} · ${bmad_upd}${RESET}"
-elif [ -n "$bmad_block" ]; then
-    bmad_info="  ${bmad_block}${RESET}"
-elif [ -n "$bmad_upd" ]; then
-    bmad_info="  ${GRAY}${bmad_upd}${RESET}"
-fi
+for _bu in "$bmad_upd" "$_bu_mid" "$_bu_short"; do
+    if [ -n "$bmad_block" ] && [ -n "$_bu" ]; then
+        bmad_info="  ${bmad_block}${GRAY} · ${_bu}${RESET}"
+    elif [ -n "$bmad_block" ]; then
+        bmad_info="  ${bmad_block}${RESET}"
+    elif [ -n "$_bu" ]; then
+        bmad_info="  ${GRAY}${_bu}${RESET}"
+    fi
+    [ -z "$_bu" ] && break
+    [ "$_cols" -gt 0 ] 2>/dev/null || break
+    [ "$(pk_visible "$bmad_info")" -le "$_cols" ] 2>/dev/null && break
+done
 
 # --- Session cost, computed from the transcript ---
 # NOTE: this is a THEORETICAL "as-if pay-per-use" cost, summed from the transcript tokens at

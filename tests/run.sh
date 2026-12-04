@@ -318,6 +318,30 @@ PY
         "        _cx_win=\$(( ctx_tokens * 200 / (2 * ctx_pct + 1) ))" \
         "        _cx_win=\$(( ctx_tokens * 100 / ctx_pct ))"
 
+    prove_one "the release count stops including the target itself" statusline.sh \
+        "                if (cmp(v[i], a) > 0 && cmp(v[i], b) <= 0) c++" \
+        "                if (cmp(v[i], a) > 0 && cmp(v[i], b) < 0) c++"
+
+    prove_one "the installed version reaches the terminal unfiltered" statusline.sh \
+        "            ''|*[!0-9A-Za-z._-]*) printf '%s (%s)' \"\$1\" \"\$3\"; return 0 ;;" \
+        "            '') printf '%s (%s)' \"\$1\" \"\$3\"; return 0 ;;"
+
+    prove_one "a failed fetch loses the newest cached release again" bmad-versions.sh \
+        "method_releases=\$(printf '%s\\n' \"\$_p_m_rel\"" \
+        "method_releases=\$(printf '%s' \"\$_p_m_rel\""
+
+    prove_one "junk in the cached release list is counted again" statusline.sh \
+        "                if (v[i] !~ /^[vV]?[0-9]+(\\.[0-9]+)*\$/ || seen[v[i]]++) continue" \
+        "                if (v[i] == \"\" || seen[v[i]]++) continue"
+
+    prove_one "the update notice ignores the width of the terminal again" statusline.sh \
+        "    [ \"\$(pk_visible \"\$bmad_info\")\" -le \"\$_cols\" ] 2>/dev/null && break" \
+        "    break"
+
+    prove_one "a leading plus sign in the compaction override is refused again" statusline.sh \
+        "        _cx_v=\${_cx_v#+}" \
+        "        :"
+
     printf '\n%d of %d mutations were caught\n' "$PROVEN" "$((PROVEN + UNPROVEN))"
     [ "$UNPROVEN" -eq 0 ] || exit 1
     exit 0
@@ -390,6 +414,7 @@ render_lang() {
     OUT=$(printf '%s' "$OUT" | LC_ALL=C sed 's/\x1b\[[0-9;]*m//g')
     L1=$(printf '%s' "$OUT" | sed -n '1p')
     L2=$(printf '%s' "$OUT" | sed -n '2p')
+    L3=$(printf '%s' "$OUT" | sed -n '3p')
     NLINES=$(printf '%s\n' "$OUT" | grep -c '')
     ERR=$(cat "$home/stderr.txt")
 }
@@ -758,6 +783,8 @@ ctx_colour_of 46 184000 CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=50.5
 equals "K12b a decimal override counts" "red" "$CTX_COL"; quiet "K12b"
 ctx_colour_of 46 184000 "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=50junk"
 equals "K12c a number followed by junk counts, as parseFloat reads it" "red" "$CTX_COL"; quiet "K12c"
+ctx_colour_of 46 184000 "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=+50"
+equals "K12d a leading plus sign counts, as parseFloat reads it" "red" "$CTX_COL"; quiet "K12d"
 ctx_colour_of 46 184000 CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=abc
 equals "K13 a nonsense override is ignored" "green" "$CTX_COL"; quiet "K13"
 ctx_colour_of 46 184000 CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=1000
@@ -1725,12 +1752,14 @@ section "Updates available: shown only when there IS one"
 # into the fetched file, what is INSTALLED into the places the status line reads live.
 # No network is touched here, and none should ever be: a test that needs the internet
 # fails for reasons that have nothing to do with the code, and then gets switched off.
-plant_versions() {  # $1 home, $2 loop_installed, $3 loop_latest, $4 method_latest, $5 method_next, [$6 age_s]
+plant_versions() {  # $1 home, $2 loop_installed, $3 loop_latest, $4 method_latest, $5 method_next, [$6 age_s], [$7 loop_releases], [$8 method_releases]
     { printf 'stamp=%s\n' "$(( $(date +%s) - ${6:-0} ))"
       printf 'loop_latest=%s\n' "$3"
       printf 'loop_installed=%s\n' "$2"
       printf 'method_latest=%s\n' "$4"
-      printf 'method_next=%s\n' "$5"; } > "$1/.claude/bmad-versions"
+      printf 'method_next=%s\n' "$5"
+      [ -n "${7:-}" ] && printf 'loop_releases=%s\n' "$7"
+      [ -n "${8:-}" ] && printf 'method_releases=%s\n' "$8"; } > "$1/.claude/bmad-versions"
 }
 # A FAKE fetcher: it touches the network never, and leaves one file behind saying it ran.
 # The real one is not usable in a test — it dials out — and a test that needs the internet
@@ -1781,23 +1810,23 @@ hasnt  "U1b and no arrow anywhere"             "⬆" "$OUT"; quiet "U1"
 h=$(new_home); plant_versions "$h" "0.11.1" "0.12.0" "6.12.0" "6.11.1-next.44"
 render "$h" "$(payload 22.5 41.2)"
 has    "U2  bmad-loop behind: the tool is named"   "bmad-loop"  "$L3"
-has    "U2b with the NEW version in brackets"      "(0.12.0)"   "$L3"
-hasnt  "U2c and not the installed one"             "(0.11.1)"   "$L3"
+has    "U2b from the installed version to the new one" "0.11.1 → 0.12.0" "$L3"
+hasnt  "U2c no release list cached: no count, no empty brackets" "(" "$L3"
 equals "U2d the line exists without any run"       "3"          "$NLINES"; quiet "U2"
 
 # U3. BMAD Method is per PROJECT: read from the manifest under the session's directory.
 h=$(new_home); plant_versions "$h" "0.11.1" "0.11.1" "6.12.0" "6.11.1-next.44"
 d=$(plant_project "$h" "" "6.11.0")
 render "$h" "$(payload_in "$d")"
-has    "U3  method behind: named with its target"  "bmad-method (6.12.0)" "$L3"
+has    "U3  method behind: named with its target"  "→ 6.12.0" "$L3"
 hasnt  "U3b and the loop, being current, is silent" "bmad-loop"           "$L3"; quiet "U3"
 
 # U4. Both behind: both named, one line.
 h=$(new_home); plant_versions "$h" "0.11.1" "0.12.0" "6.12.0" "6.11.1-next.44"
 d=$(plant_project "$h" "" "6.11.0")
 render "$h" "$(payload_in "$d")"
-has    "U4  both: the loop"   "bmad-loop (0.12.0)"   "$L3"
-has    "U4b both: the method" "bmad-method (6.12.0)" "$L3"
+has    "U4  both: the loop"   "bmad-loop 0.11.1 → 0.12.0"   "$L3"
+has    "U4b both: the method" "→ 6.12.0" "$L3"
 equals "U4c still one line"   "3"                    "$NLINES"
 
 # U5. With a run in flight the notice rides the SAME line, after the run.
@@ -1807,7 +1836,7 @@ _pk_path=$PATH; PATH="$h/bin:$PATH"
 render "$h" "$(payload 22.5 41.2)"
 PATH=$_pk_path
 has    "U5  the run is still there"        "bmad 7-4"           "$L3"
-has    "U5b and the update joins it"       "bmad-loop (0.12.0)" "$L3"
+has    "U5b and the update joins it"       "bmad-loop 0.11.1 → 0.12.0" "$L3"
 equals "U5c without costing a fourth line" "3"                  "$NLINES"
 
 # U6. 🔴 THE CHANNEL — and this expectation was REVERSED on 2026-09-05, so the reason is
@@ -1820,14 +1849,14 @@ equals "U5c without costing a fourth line" "3"                  "$NLINES"
 h=$(new_home); plant_versions "$h" "0.11.1" "0.11.1" "6.12.0" "6.11.1-next.44"
 d=$(plant_project "$h" "" "6.10.1-next.12")
 render "$h" "$(payload_in "$d")"
-has    'U6  a prerelease project is offered the greater of the two' "(6.12.0)" "$L3"
-hasnt  'U6b not the lesser one merely for sharing its channel' "(6.11.1-next.44)" "$L3"
+has    'U6  a prerelease project is offered the greater of the two' "→ 6.12.0" "$L3"
+hasnt  'U6b not the lesser one merely for sharing its channel' "→ 6.11.1-next.44" "$L3"
 
 # U6c. When `next` really is ahead, a prerelease install is offered `next`.
 h=$(new_home); plant_versions "$h" "0.11.1" "0.11.1" "6.10.0" "6.11.1-next.44"
 d=$(plant_project "$h" "" "6.10.1-next.12")
 render "$h" "$(payload_in "$d")"
-has 'U6c and next when next is the greater' "(6.11.1-next.44)" "$L3"
+has 'U6c and next when next is the greater' "→ 6.11.1-next.44" "$L3"
 
 # U6d. 🔴 THE CASE THE OLD RULE GOT WRONG, with versions bmad-method actually published:
 # installed `6.0.0-Beta.8`, stable `6.0.0` out, no `next` tag at all. The old rule saw a
@@ -1836,7 +1865,7 @@ has 'U6c and next when next is the greater' "(6.11.1-next.44)" "$L3"
 h=$(new_home); plant_versions "$h" "0.11.1" "0.11.1" "6.0.0" ""
 d=$(plant_project "$h" "" "6.0.0-Beta.8")
 render "$h" "$(payload_in "$d")"
-has 'U6d a beta is offered its own final release' "(6.0.0)" "$L3"
+has 'U6d a beta is offered its own final release' "→ 6.0.0" "$L3"
 
 # U6e. The direction that is never safe: a STABLE install is never nudged onto a
 # prerelease, however much greater its number looks.
@@ -1901,7 +1930,7 @@ d=$(plant_project "$h" "" "6.11.0")
 _pk_path=$PATH; PATH=/usr/bin:/bin
 render "$h" "$(payload_in "$d")"
 PATH=$_pk_path
-has   "U12 a project alone makes it relevant" "bmad-method (6.12.0)" "$L3"
+has   "U12 a project alone makes it relevant" "→ 6.12.0" "$L3"
 hasnt "U12b and an uninstalled loop stays quiet" "bmad-loop" "$L3"
 
 # U9. The manifest is found by walking UP: a session sitting three directories inside the
@@ -1909,7 +1938,7 @@ hasnt "U12b and an uninstalled loop stays quiet" "bmad-loop" "$L3"
 h=$(new_home); plant_versions "$h" "0.11.1" "0.11.1" "6.12.0" "6.11.1-next.44"
 d=$(plant_project "$h" "src/deep/deeper" "6.11.0")
 render "$h" "$(payload_in "$d")"
-has    "U9  found from three levels down" "bmad-method (6.12.0)" "$L3"
+has    "U9  found from three levels down" "→ 6.12.0" "$L3"
 
 # U10. The version read is `installation.version`, NOT the per-module one that follows it.
 # They are the same number today and are free to diverge tomorrow; the fixture makes the
@@ -1918,7 +1947,7 @@ h=$(new_home); plant_versions "$h" "0.11.1" "0.11.1" "6.12.0" "6.11.1-next.44"
 d=$(plant_project "$h" "" "6.11.0")
 render "$h" "$(payload_in "$d")"
 hasnt "U10 the module version is not what was read" "9.9.9" "$OUT"
-has   "U10b the installation version was"           "(6.12.0)" "$L3"
+has   "U10b the installation version was"           "→ 6.12.0" "$L3"
 
 
 # ============================ 11. what an adversarial review found on 2026-09-05
@@ -1939,13 +1968,72 @@ hasnt "U13b nor does the value that carried it"           "2.0.0" "$OUT"; quiet 
 h=$(new_home); plant_versions "$h" "0.11.1" "0.11.1" "6.12.0" ""
 d=$(plant_project "$h" "a/b/c/d/e/f/g/h/i" "6.11.0")
 render "$h" "$(payload_in "$d")"
-has "U14 a project nine levels up is still found" "bmad-method (6.12.0)" "$L3"
+has "U14 a project nine levels up is still found" "→ 6.12.0" "$L3"
 
 # U15. A relative `current_dir` made `${d%/*}` return the same string for ever, so the walk
 # tested one directory to exhaustion. It must simply produce nothing, quietly.
 h=$(new_home); plant_versions "$h" "0.11.1" "0.11.1" "6.12.0" ""
 render "$h" "$(payload_in "src/deep")"
 equals "U15 a relative path yields no notice, and no hang" "2" "$NLINES"; quiet "U15"
+
+# U16. HOW FAR BEHIND: the final releases between the installed version and the target,
+# counted from the list the fetcher caches. Prereleases are not in the list, so they never count.
+h=$(new_home); plant_versions "$h" "0.11.1" "0.11.1" "7.2.0" "" 0 "" "6.9.0,6.10.0,6.11.0,6.12.0,7.0.0,7.1.0,7.2.0"
+d=$(plant_project "$h" "" "6.10.0")
+render "$h" "$(payload_in "$d")"
+has    "U16 installed, target and how many behind" "bmad-method 6.10.0 → 7.2.0 (5 behind)" "$L3"; quiet "U16"
+
+h=$(new_home); plant_versions "$h" "0.11.1" "0.13.2" "6.12.0" "" 0 "0.13.2,0.13.1,0.13.0,0.12.0,0.11.1,0.11.0"
+render "$h" "$(payload 22.5 41.2)"
+has    "U16b the loop is counted the same way" "bmad-loop 0.11.1 → 0.13.2 (4 behind)" "$L3"; quiet "U16b"
+
+h=$(new_home); plant_versions "$h" "0.11.1" "0.11.1" "6.12.1" "" 0 "" "6.12.0,6.12.1"
+d=$(plant_project "$h" "" "6.12.1-next.2")
+render "$h" "$(payload_in "$d")"
+has    "U16c a prerelease is one behind its own final release" "6.12.1-next.2 → 6.12.1 (1 behind)" "$L3"
+
+h=$(new_home); plant_versions "$h" "0.11.1" "0.11.1" "7.2.0" "" 0 "" "7.0.0,7.1.0,7.2.0"
+d=$(plant_project "$h" "" "6.12.4")
+render_lang it "$h" "$(payload_in "$d")"
+has    "U16d the count speaks the language of the line" "(3 indietro)" "$L3"; quiet "U16d"
+
+# U16e. The INSTALLED version is printed now, and it comes from a file that arrives with any
+# cloned repository: an escape sequence in it must never reach the terminal.
+h=$(new_home); plant_versions "$h" "0.11.1" "0.11.1" "7.2.0" "" 0 "" "7.0.0,7.1.0,7.2.0"
+d=$(plant_project "$h" "" "6.12.4$(printf '\033')]52;c;eA==$(printf '\007')")
+render "$h" "$(payload_in "$d")"
+hasnt  "U16e an escape in the manifest never reaches the terminal" "]52;" "$OUT"
+has    "U16f and the notice falls back to the target alone" "bmad-method (7.2.0)" "$L3"; quiet "U16e"
+
+# U16g. The longer notice still has to fit: past the right edge Claude Code cuts, so on a
+# narrow terminal the count goes first, then the installed version.
+h=$(new_home); plant_versions "$h" "0.11.1" "0.12.0" "6.12.0" "" 0 "0.12.0,0.11.1" "6.10.0,6.11.0,6.12.0"
+d=$(plant_project "$h" "" "6.10.0")
+render_at 70 "$h" "$(payload_in "$d")"
+_bl=$(printf '%s\n' "$OUT" | grep "⬆")   # line 2 folds at this width, so the notice is not always line 3
+hasnt  "U16g at 70 columns the counts go"              "behind" "$_bl"
+has    "U16h and the versions stay"                    "bmad-method 6.10.0 → 6.12.0" "$_bl"
+equals "U16i and the line fits" "yes" "$( [ "$(printf '%s' "$_bl" | LC_ALL=en_US.UTF-8 awk '{print length($0)}')" -le 70 ] && echo yes || echo no)"
+render_at 50 "$h" "$(payload_in "$d")"
+has    "U16j at 50 columns only the targets remain"    "bmad-method (6.12.0)" "$(printf '%s\n' "$OUT" | grep "⬆")"
+render_at 200 "$h" "$(payload_in "$d")"
+has    "U16k with room, the full form"                 "bmad-method 6.10.0 → 6.12.0 (2 behind)" "$L3"; quiet "U16k"
+
+# U16l. Only a FINAL release is counted, whatever the cache file holds.
+h=$(new_home); plant_versions "$h" "0.11.1" "0.11.1" "7.2.0" "" 0 "" "6.11.0,7junk,7.1.0-next.1,7.2.0"
+d=$(plant_project "$h" "" "6.10.0")
+render "$h" "$(payload_in "$d")"
+has    "U16l junk and prereleases in the cache are not counted" "(2 behind)" "$L3"; quiet "U16l"
+
+# U16m. A fetch that reaches nobody keeps the cached lists WHOLE. `read` drops a last line
+# with no newline, and the first version lost the newest release on every failed fetch.
+h=$(new_home); mkdir -p "$h/bin"
+printf '#!/bin/sh\nexit 1\n' > "$h/bin/curl"; chmod +x "$h/bin/curl"
+{ echo "stamp=1"; echo "loop_latest=0.13.2"; echo "loop_installed="; echo "method_latest=7.2.0"; echo "method_next="
+  echo "loop_releases=0.13.1,0.13.2"; echo "method_releases=7.0.0,7.1.0,7.2.0"; } > "$h/.claude/bmad-versions"
+PATH="$h/bin:/usr/bin:/bin" BMAD_VERSIONS_OUT="$h/.claude/bmad-versions" bash "$REPO/bmad-versions.sh" >/dev/null 2>&1
+has    "U16m a failed fetch keeps the method list whole" "method_releases=7.0.0,7.1.0,7.2.0" "$(cat "$h/.claude/bmad-versions")"
+has    "U16n and the loop list"                          "loop_releases=0.13.1,0.13.2"       "$(cat "$h/.claude/bmad-versions")"
 
 # U16. 🔴 THE CACHE DIRECTORY IS NOT FOLLOWED WHEN IT IS A SYMLINK. On a machine with no
 # TMPDIR the path is in world-writable /tmp and any local user can guess it; pre-create it

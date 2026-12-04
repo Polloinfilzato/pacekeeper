@@ -504,13 +504,21 @@ The same line says when one of the two tools has a newer version published, and 
 
 | | |
 |---|---|
-| `⬆ bmad-loop (0.12.0)` | with no run in flight, this is the whole line |
-| `bmad 7-4 ⏵ 47m (dev-running) · ⬆ bmad-method (6.12.0)` | with a run, the notice joins it — never a fourth line |
+| `⬆ bmad-loop 0.11.1 → 0.12.0 (1 behind)` | with no run in flight, this is the whole line |
+| `bmad 7-4 ⏵ 47m (dev) · ⬆ bmad-method 6.10.0 → 6.12.0 (2 behind)` | with a run, the notice joins it — never a fourth line |
 
 Everything current means no line. That is the point of it.
 
+Each notice reads *installed → newest*, and the figure in brackets is how many **final releases**
+were published after yours, up to and including the newest. Prereleases are not counted:
+bmad-method publishes about three of them for every release, and counting them would turn
+"3 behind" into "40 behind". A project on a prerelease counts its own final release as one it
+is missing. Until the helper below has fetched the list of releases once, the notice shows the
+two versions without a count.
+
 **The network is never on the drawing path.** A helper, `bmad-versions.sh`, fetches what is
-*published* — bmad-loop's newest upstream release tag, and BMAD Method's npm `latest` and `next` —
+*published* — bmad-loop's newest upstream release tag, and BMAD Method's npm `latest` and `next`,
+plus the list of final releases of each, for the count —
 detached, at most once every thirty minutes and only when its cache has aged past six hours. The
 status line reads that small file and waits for nothing. If it is missing or empty, no update is
 ever mentioned: the line hides rather than guesses.
