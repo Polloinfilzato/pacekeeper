@@ -43,7 +43,7 @@ Or, without cloning — note the **version tag**, not a branch, so what you inst
 that was actually tried rather than whatever was pushed a minute ago:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Polloinfilzato/pacekeeper/v1.4.15/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/Polloinfilzato/pacekeeper/v1.4.16/install.sh | bash
 ```
 
 The questions still work through a pipe: they are read from your terminal, not from standard
@@ -106,7 +106,7 @@ honestly be offered: an update could take any of these numbers away without warn
 The same command, at the newer tag — the installer is the updater:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Polloinfilzato/pacekeeper/v1.4.15/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/Polloinfilzato/pacekeeper/v1.4.16/install.sh | bash
 ```
 
 or, from a clone, `git pull && ./install.sh`. What happens on a machine that already has it:
@@ -244,7 +244,22 @@ free — which means it can be a few seconds behind reality.
 
 **Context.** A ten-block bar plus the percentage. This is the one number people mistake for
 progress: it is how full *this conversation* is, and it has nothing to do with how much
-subscription you have left.
+subscription you have left. Since Claude Code 2.1.336 the percentage is measured against the
+auto-compact window, as `/context` does, not against the model's full window. Compaction fires
+when about 33,000 tokens are left, which is a different percentage on every window size, so the
+colour follows the distance from that point rather than a fixed figure: orange from 80% of the
+way to compaction, red from 95%. Red means the conversation is about to be compacted.
+
+| Window | Compaction at | Orange from | Red from |
+|---|---|---|---|
+| 200K | 83.5% | 66.8% | 79.3% |
+| 300K | 89.0% | 71.2% | 84.6% |
+| 400K | 91.8% | 73.4% | 87.2% |
+| 1M | 96.7% | 77.4% | 91.9% |
+
+The window is worked out from the token count Claude Code sends alongside the percentage, and
+`CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` and `CLAUDE_CODE_MAX_OUTPUT_TOKENS` are taken into account. A
+Claude Code that sends no token count gets a fixed orange from 70% and red from 85%.
 
 **Cache.** `⬤` with a countdown means the prompt cache for this session is still warm: picking
 the conversation back up costs a fraction. `◌` means it has gone cold and the next turn re-buys

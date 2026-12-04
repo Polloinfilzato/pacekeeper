@@ -20,7 +20,7 @@
 #     message then gets printed over a failure.
 set -euo pipefail
 
-VERSION="1.4.15"
+VERSION="1.4.16"
 # PIPED IN, THE SCRIPT HAS NO FILE AND NO FOLDER. `curl … | bash` is the install command the
 # README hands out, and there `BASH_SOURCE` is unset: under `set -u` the bare
 # `${BASH_SOURCE[0]}` killed the installer on its first line, with "unbound variable" and

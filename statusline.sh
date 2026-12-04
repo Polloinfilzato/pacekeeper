@@ -206,6 +206,7 @@ input=$(cat)
     read -r week_reset
     read -r effort_level
     read -r session_id
+    read -r ctx_tokens
 } <<EOF
 $(echo "$input" | jq -r '
     (.workspace.current_dir // ""),
@@ -217,7 +218,8 @@ $(echo "$input" | jq -r '
     (.rate_limits.five_hour.resets_at // .rate_limits.fiveHour.resetsAt // .rateLimits.fiveHour.resetsAt // ""),
     (.rate_limits.seven_day.resets_at // .rate_limits.sevenDay.resetsAt // .rateLimits.sevenDay.resetsAt // ""),
     (.effort.level // ""),
-    (.session_id // "")
+    (.session_id // ""),
+    (.context_window.total_input_tokens // "")
 ' 2>/dev/null)
 EOF
 
@@ -267,6 +269,10 @@ pk_reset() {
 pk_reset "$five_reset" || five_reset=""
 pk_reset "$week_reset" || week_reset=""
 pk_int "$ctx_pct"    || ctx_pct=0
+pk_int "$ctx_tokens" || ctx_tokens=""
+# Ten digits at most: a token count past a billion is a broken field, and the arithmetic
+# below multiplies it by 200, which a twenty-digit value would overflow into a negative.
+[ "${#ctx_tokens}" -le 10 ] || ctx_tokens=""
 [ "$ctx_pct" -le 100 ] 2>/dev/null || ctx_pct=100
 pk_pct "$five_pct"   || five_pct=""
 pk_pct "$week_pct"   || week_pct=""
@@ -683,13 +689,63 @@ if [ "$ctx_pct" -gt 0 ] 2>/dev/null; then
     for ((i=0; i<filled; i++)); do bar+="█"; done
     for ((i=0; i<empty; i++)); do bar+="░"; done
 
-    # Colour from the percentage
-    if [ "$ctx_pct" -ge 58 ]; then
+    # Colour from how close AUTO-COMPACTION is, not from a fixed percentage.
+    # Since Claude Code 2.1.336 used_percentage counts against the session's auto-compact
+    # window W (as /context does), no longer against the model's full window. Compaction does
+    # not fire at a fixed share of W: it fires when a fixed 33,000 tokens are left (13,000 plus
+    # the max output tokens, capped at 20,000). On 200K that is 83.5% of W, on 300K 89%, on
+    # 400K 91.75%, on 1M 96.7%. A fixed red line at 85% would therefore never be seen on a
+    # 200K window - compaction comes first - and would be red with 120K tokens still free on 1M.
+    # W is not in the payload, and context_window_size is the MODEL window, which is not W when
+    # W was set lower. But total_input_tokens is exactly the numerator of used_percentage
+    # (input + cache creation + cache read, in the binary), so W follows from the two. The
+    # percentage is rounded, so W is only known to lie in tokens*100/(pct +- 0.5); the SMALLER
+    # end is taken, which can only bring a colour half a point early, never late.
+    # Orange from 80% of the way to compaction, red from 95%: on a 300K window that is 71% and
+    # 85%, the 70/85 agreed on 2026-12-04, and on every other window the same distance from it.
+    # Two environment variables move the trigger, and are read the way Claude Code reads them:
+    # CLAUDE_CODE_MAX_OUTPUT_TOKENS (leading digits, ignored unless above zero) shrinks the
+    # buffer only below 20,000; CLAUDE_AUTOCOMPACT_PCT_OVERRIDE (a leading decimal number,
+    # 0 < n <= 100) can only bring compaction earlier, to n% of W minus the output reserve.
+    # KNOWN LIMITS. Claude Code 2.1.335 and older measure the percentage against the MODEL
+    # window: there W comes out as the model window, which is right unless the auto-compact
+    # window was set lower. And when the window comes from a server-side experiment, the
+    # override is applied by Claude Code to the model window instead, which this cannot see.
+    # With no token count at all (an older Claude Code still) the fixed 70/85 is the fallback.
+    ctx_color="$GIT_GREEN"
+    if [ -n "$ctx_tokens" ]; then
+        _cx_win=$(( ctx_tokens * 200 / (2 * ctx_pct + 1) ))
+        _cx_out=20000
+        _cx_v=${CLAUDE_CODE_MAX_OUTPUT_TOKENS:-}
+        _cx_v=${_cx_v#"${_cx_v%%[![:space:]]*}"}; _cx_v=${_cx_v%%[!0-9]*}
+        _cx_v=${_cx_v##+(0)}
+        if [ -n "$_cx_v" ] && [ "${#_cx_v}" -le 9 ] && [ "$_cx_v" -lt 20000 ]; then
+            _cx_out=$_cx_v
+        fi
+        _cx_base=$(( _cx_win - _cx_out ))
+        _cx_point=$(( _cx_base - 13000 ))
+        # The override as parseFloat reads it: "50", "50.5", " 50junk" all count, "abc" does
+        # not. Kept in hundredths, so the arithmetic stays in whole numbers.
+        _cx_v=${CLAUDE_AUTOCOMPACT_PCT_OVERRIDE:-}
+        _cx_v=${_cx_v#"${_cx_v%%[![:space:]]*}"}
+        if [[ "$_cx_v" =~ ^([0-9]{0,3})(\.([0-9]*))? ]] && [ -n "${BASH_REMATCH[1]}${BASH_REMATCH[3]}" ]; then
+            _cx_i=${BASH_REMATCH[1]##+(0)}; _cx_f="${BASH_REMATCH[3]}00"; _cx_f=${_cx_f:0:2}
+            _cx_f=${_cx_f#0}
+            _cx_h=$(( ${_cx_i:-0} * 100 + ${_cx_f:-0} ))
+            if [ "$_cx_h" -gt 0 ] && [ "$_cx_h" -le 10000 ] && [[ ! "$_cx_v" =~ ^[0-9]{4} ]]; then
+                _cx_alt=$(( _cx_base * _cx_h / 10000 ))
+                [ "$_cx_alt" -lt "$_cx_point" ] && _cx_point=$_cx_alt
+            fi
+        fi
+        if [ "$_cx_point" -le 0 ] || [ $(( ctx_tokens * 100 )) -ge $(( _cx_point * 95 )) ]; then
+            ctx_color="$RED"
+        elif [ $(( ctx_tokens * 100 )) -ge $(( _cx_point * 80 )) ]; then
+            ctx_color="$ORANGE"
+        fi
+    elif [ "$ctx_pct" -ge 85 ]; then
         ctx_color="$RED"
-    elif [ "$ctx_pct" -ge 38 ]; then
+    elif [ "$ctx_pct" -ge 70 ]; then
         ctx_color="$ORANGE"
-    else
-        ctx_color="$GIT_GREEN"
     fi
 
     context_info=" ${ctx_color}${bar} ${ctx_pct}%${RESET}"

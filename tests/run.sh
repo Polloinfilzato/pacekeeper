@@ -294,6 +294,30 @@ PY
         "    [ -n \"\$PK_WIDTH_LOC\" ] && { local LC_ALL=\$PK_WIDTH_LOC; } 2>/dev/null" \
         "    :"
 
+    prove_one "the context bar ignores the size of the window again" statusline.sh \
+        "    if [ -n \"\$ctx_tokens\" ]; then" \
+        "    if false; then"
+
+    prove_one "the context bar goes back to the thresholds of the 1M scale" statusline.sh \
+        "    elif [ \"\$ctx_pct\" -ge 85 ]; then
+        ctx_color=\"\$RED\"
+    elif [ \"\$ctx_pct\" -ge 70 ]; then" \
+        "    elif [ \"\$ctx_pct\" -ge 58 ]; then
+        ctx_color=\"\$RED\"
+    elif [ \"\$ctx_pct\" -ge 38 ]; then"
+
+    prove_one "the compaction override is ignored again" statusline.sh \
+        "            [ \"\$_cx_alt\" -lt \"\$_cx_point\" ] && _cx_point=\$_cx_alt" \
+        "            :"
+
+    prove_one "a smaller output buffer is ignored again" statusline.sh \
+        "            _cx_out=\$_cx_v" \
+        "            :"
+
+    prove_one "the window is estimated from the rounded percentage again, so red comes late" statusline.sh \
+        "        _cx_win=\$(( ctx_tokens * 200 / (2 * ctx_pct + 1) ))" \
+        "        _cx_win=\$(( ctx_tokens * 100 / ctx_pct ))"
+
     printf '\n%d of %d mutations were caught\n' "$PROVEN" "$((PROVEN + UNPROVEN))"
     [ "$UNPROVEN" -eq 0 ] || exit 1
     exit 0
@@ -680,6 +704,80 @@ now=$(date +%s)
 render "$h" "$(printf '{"workspace":{"current_dir":"/tmp"},"model":{"display_name":"O"},"context_window":{"used_percentage":12},"rate_limits":{"five_hour":{"used_percentage":22,"resets_at":"1/0"},"seven_day":{"used_percentage":41,"resets_at":%s}}}' "$((now+300000))")"
 quiet "P   a division by zero smuggled in as a reset stamp"
 hasnt "P   and nothing about division reaches the line" "division" "$L2"
+
+section "The context bar: its colour follows how close auto-compaction is"
+
+# Since Claude Code 2.1.336 used_percentage counts against the auto-compact window W, and
+# compaction fires when 33,000 tokens are left: 83.5% of W on 200K, 91.75% on 400K, 96.7% on
+# 1M. The bar is orange from 80% of the way to that point and red from 95%. The colour is read
+# from the escape sequence that opens the bar itself, so a branch name or another block in the
+# same colour cannot pass for it.
+ctx_colour_of() {   # $1 used%, $2 total_input_tokens (empty: field absent), $3 env assignment -> CTX_COL
+    local h raw bar i tok=""
+    h=$(new_home)
+    [ -n "${2:-}" ] && tok=$(printf ',"total_input_tokens":%s' "$2")
+    printf '{"workspace":{"current_dir":"/tmp"},"model":{"display_name":"O"},"context_window":{"used_percentage":%s%s}}' "$1" "$tok" > "$h/in.json"
+    raw=$(env -u CLAUDE_AUTOCOMPACT_PCT_OVERRIDE -u CLAUDE_CODE_MAX_OUTPUT_TOKENS ${3:-} \
+          HOME="$h" TMPDIR="$h/tmp/" CC_STATUSLINE_LANG=en COLUMNS=200 bash "$SL" < "$h/in.json" 2>"$h/stderr.txt" | sed -n 1p)
+    ERR=$(cat "$h/stderr.txt")
+    bar=""
+    for ((i=0; i<$1/10; i++)); do bar+="█"; done
+    for ((; i<10; i++)); do bar+="░"; done
+    case "$raw" in
+        *$'\033[38;2;230;60;60m'"$bar $1%"*) CTX_COL=red ;;
+        *$'\033[33m'"$bar $1%"*)             CTX_COL=orange ;;
+        *$'\033[38;2;0;200;0m'"$bar $1%"*)   CTX_COL=green ;;
+        *)                                   CTX_COL=none ;;
+    esac
+}
+
+# The percentage is rounded, so the window is estimated from its SMALLER possible value:
+# every boundary below can come half a point early, never late. Payloads are exact.
+# A 400K window: compaction at 367,000 tokens (91.75%).
+ctx_colour_of 72 288000; equals "K1  400K, 72%: green"                   "green"  "$CTX_COL"; quiet "K1"
+ctx_colour_of 73 292000; equals "K2  400K, 73%: orange"                  "orange" "$CTX_COL"
+ctx_colour_of 86 344000; equals "K3  400K, 86%: still orange"            "orange" "$CTX_COL"
+ctx_colour_of 87 348000; equals "K4  400K, 87%: red, compaction is close" "red"   "$CTX_COL"
+ctx_colour_of 87 349000; equals "K4b a rounded 87% just past the line is red, not late" "red" "$CTX_COL"
+
+# A 200K window: compaction at 167,000 tokens (83.5%) - a fixed red at 85% would never be seen.
+ctx_colour_of 66 132000; equals "K5  200K, 66%: green"                   "green"  "$CTX_COL"
+ctx_colour_of 67 134000; equals "K6  200K, 67%: orange"                  "orange" "$CTX_COL"
+ctx_colour_of 78 156000; equals "K7  200K, 78%: still orange"            "orange" "$CTX_COL"
+ctx_colour_of 79 158000; equals "K8  200K, 79%: red, before compaction at 83.5%" "red" "$CTX_COL"
+
+# A 1M window: compaction at 967,000 tokens (96.7%) - 85% is still far from it.
+ctx_colour_of 76 760000; equals "K9  1M, 76%: green"                     "green"  "$CTX_COL"
+ctx_colour_of 85 850000; equals "K10 1M, 85%: orange, not red"           "orange" "$CTX_COL"
+ctx_colour_of 92 920000; equals "K11 1M, 92%: red"                       "red"    "$CTX_COL"
+
+# The two environment variables that move the trigger, read the way Claude Code reads them.
+ctx_colour_of 46 184000 CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=50
+equals "K12 400K, override 50: compaction at 47.5% of W, so 46% is red" "red" "$CTX_COL"; quiet "K12"
+ctx_colour_of 46 184000 CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=50.5
+equals "K12b a decimal override counts" "red" "$CTX_COL"; quiet "K12b"
+ctx_colour_of 46 184000 "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=50junk"
+equals "K12c a number followed by junk counts, as parseFloat reads it" "red" "$CTX_COL"; quiet "K12c"
+ctx_colour_of 46 184000 CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=abc
+equals "K13 a nonsense override is ignored" "green" "$CTX_COL"; quiet "K13"
+ctx_colour_of 46 184000 CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=1000
+equals "K13b an override above 100 is ignored" "green" "$CTX_COL"; quiet "K13b"
+ctx_colour_of 5 18400 CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=5
+equals "K13c an early override is honoured at a low percentage too" "red" "$CTX_COL"; quiet "K13c"
+ctx_colour_of 89 356000 CLAUDE_CODE_MAX_OUTPUT_TOKENS=8000
+equals "K14 400K with a smaller output buffer: 89% is still orange" "orange" "$CTX_COL"
+ctx_colour_of 89 356000 CLAUDE_CODE_MAX_OUTPUT_TOKENS=0
+equals "K14b an output limit of zero is ignored, as Claude Code does" "red" "$CTX_COL"; quiet "K14b"
+ctx_colour_of 89 356000 CLAUDE_CODE_MAX_OUTPUT_TOKENS=999999999999999999999999999
+equals "K14c a huge output limit is ignored, silently" "red" "$CTX_COL"; quiet "K14c"
+ctx_colour_of 85 100000000000000000
+equals "K14d an absurd token count falls back instead of overflowing" "red" "$CTX_COL"; quiet "K14d"
+
+# No token count (an older Claude Code): the fixed 70/85 of the agreed scale.
+ctx_colour_of 69; equals "K15 no token count, 69%: green"  "green"  "$CTX_COL"
+ctx_colour_of 70; equals "K16 no token count, 70%: orange" "orange" "$CTX_COL"
+ctx_colour_of 84; equals "K17 no token count, 84%: orange" "orange" "$CTX_COL"
+ctx_colour_of 85; equals "K18 no token count, 85%: red"    "red"    "$CTX_COL"; quiet "K18"
 
 # ==================================================================== 4. cost
 section "The five-hour pace: how much sooner the quota dies than the window reopens"
