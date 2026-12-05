@@ -776,45 +776,93 @@ if [ "$ctx_pct" -gt 0 ] 2>/dev/null; then
         ctx_color="$ORANGE"
     fi
 
-    # HOW MUCH IS IN, OUT OF HOW MUCH: "62% (186K/300K)", so the percentage says 62% of what.
-    # The tokens are total_input_tokens, the exact numerator of used_percentage. The window
-    # shown is the one the percentage counts against - the auto-compact window W, the same one
-    # /context shows - not the model window: on a 1M model compacting at 300K, "/1M" would
-    # overstate the room by 700K.
-    # W is not in the payload; context_window_size is the MODEL window M. Both bounds of W follow
-    # from the rounding (Math.round, half up): round(100*t/W) = p holds exactly for
-    # 200t/(2p+1) < W <= 200t/(2p-1). M is taken when it lies inside - the common case, and the
-    # only one on Claude Code 2.1.335 and older, which counted against M. Otherwise the roundest
-    # number inside: W is a model window or a setting of at least 100,000 that people type in
-    # round figures. If two equally round figures fit, only the tokens are shown: a size that
-    # could be either is not worth printing. Worked example, a typical start (some 30,000 tokens
-    # in): a 300K window reads 10% and the bounds are 285,714..315,789 - only 300K fits.
-    # With no token count (an older Claude Code) the bracket is left out altogether: a lone
-    # window size would read as the amount used.
+    # THE BRACKET IS A WARNING, not a fixture: "62% (186K/300K)🗜️" appears only when the
+    # auto-compact window W is SMALLER than the model window M (an autoCompactWindow setting, or
+    # a tuned "auto" value). Then the percentage counts against W, not against the capacity the
+    # model label shows ("[Opus 5.5 - 1M]"), and the bracket says so: the tokens in, out of W,
+    # with a clamp for compaction. When W is M the label already says what 62% is of.
+    # The tokens are total_input_tokens, the exact numerator of used_percentage.
+    # W is not in the payload; context_window_size is M. Both bounds of W follow from the
+    # rounding (Math.round, half up): round(100*t/W) = p holds exactly for
+    # 200t/(2p+1) < W <= 200t/(2p-1). W can be ANY whole number from 100,000 up - a typed
+    # "310k" is as valid as "300k", and server experiments use 500K and 600K - so no figure is
+    # guessed for being round (an adversarial review on 2026-12-05 showed 310K printed as 300K).
+    # Instead the bounds are REMEMBERED per session and intersected on every render: W does not
+    # move inside a session, so each new reading can only narrow it. A new model (M changes) or
+    # a new /autocompact (the bounds stop overlapping) starts the record again.
+    # When M lies inside the bounds, W may be M - the common case, and the only one on Claude
+    # Code 2.1.335 and older - and no bracket is shown: a missing warning, never a false one.
+    # Otherwise W is printed rounded to the finest step (1K, 5K, 10K, 50K) at which every value
+    # still inside the bounds rounds to the same figure, and only while that step is at most a
+    # fifth of W: what is printed is never off by more than a tenth, and a round W is exact.
+    # Worked example, a typical start (some 30,000 tokens in): a 300K window reads 10%, the
+    # bounds are 285,715..315,789, and both ends round to 300K at the 50K step.
+    # With no token count or no model window there is nothing to compare, and no bracket.
     ctx_size=""
     _cs_w=""
-    if [ -n "$ctx_tokens" ] && [ "$ctx_tokens" -gt 0 ]; then
+    if [ -n "$ctx_tokens" ] && [ "$ctx_tokens" -gt 0 ] && [ -n "$ctx_model_win" ] && [ "$ctx_model_win" -gt 0 ]; then
         _cs_lo=$(( ctx_tokens * 200 / (2 * ctx_pct + 1) + 1 ))
         if [ "$ctx_pct" -ge 100 ]; then
             _cs_lo=1      # clamped at 100: the context may already be past W
         fi
         _cs_hi=$(( ctx_tokens * 200 / (2 * ctx_pct - 1) ))
-        if [ -n "$ctx_model_win" ] && [ "$ctx_model_win" -ge "$_cs_lo" ] && [ "$ctx_model_win" -le "$_cs_hi" ]; then
-            _cs_w=$ctx_model_win
-        else
-            for _cs_step in 100000 50000 10000 5000 1000; do
-                _cs_first=$(( (_cs_lo + _cs_step - 1) / _cs_step * _cs_step ))
-                [ "$_cs_first" -gt "$_cs_hi" ] && continue
-                [ $(( _cs_first + _cs_step )) -gt "$_cs_hi" ] && _cs_w=$_cs_first
-                break
+        # The reading on its own, before any record narrows it: when IT is compatible with M,
+        # no bracket, whatever the record says. A record that still overlaps after a change of
+        # window (700K, then back to 1M right after a compaction) would otherwise keep a stale
+        # 700K alive - found by the follow-up review on 2026-12-05.
+        _cs_rawhi=$_cs_hi
+        # The record: "M lo hi", one small file per session in the private cache directory.
+        _cs_key=${session_id:-}
+        if [ -z "$_cs_key" ]; then _cs_key=${transcript_path##*/}; _cs_key=${_cs_key%.jsonl}; fi
+        case "$_cs_key" in ''|null|*[!A-Za-z0-9_-]*) _cs_key="" ;; esac
+        if [ -n "$_cs_key" ] && [ -d "$cache_dir" ] && [ -w "$cache_dir" ]; then
+            _cs_file="$cache_dir/ctxwin-$_cs_key"
+            _cs_m=""; _cs_plo=""; _cs_phi=""
+            [ -f "$_cs_file" ] && read -r _cs_m _cs_plo _cs_phi < "$_cs_file" 2>/dev/null
+            if [ "$_cs_m" = "$ctx_model_win" ] && pk_int "$_cs_plo" && pk_int "$_cs_phi" \
+               && [ "${#_cs_plo}" -le 10 ] && [ "${#_cs_phi}" -le 10 ]; then
+                [ "$_cs_plo" -gt "$_cs_lo" ] && _cs_nlo=$_cs_plo || _cs_nlo=$_cs_lo
+                [ "$_cs_phi" -lt "$_cs_hi" ] && _cs_nhi=$_cs_phi || _cs_nhi=$_cs_hi
+                # Bounds that no longer overlap mean W changed: the new reading wins alone.
+                if [ "$_cs_nlo" -le "$_cs_nhi" ]; then _cs_lo=$_cs_nlo; _cs_hi=$_cs_nhi; fi
+            fi
+            if [ "$_cs_m $_cs_plo $_cs_phi" != "$ctx_model_win $_cs_lo $_cs_hi" ]; then
+                { printf '%s %s %s\n' "$ctx_model_win" "$_cs_lo" "$_cs_hi" > "$_cs_file.$$" \
+                    && mv -f "$_cs_file.$$" "$_cs_file"; } 2>/dev/null
+            fi
+        fi
+        if [ "$ctx_model_win" -gt "$_cs_rawhi" ] && [ "$ctx_model_win" -gt "$_cs_hi" ]; then
+            for _cs_step in 1000 5000 10000 50000; do
+                [ $(( _cs_step * 5 )) -le "$_cs_lo" ] || break
+                _cs_a=$(( (_cs_lo + _cs_step / 2) / _cs_step ))
+                _cs_b=$(( (_cs_hi + _cs_step / 2) / _cs_step ))
+                if [ "$_cs_a" -eq "$_cs_b" ]; then _cs_w=$(( _cs_a * _cs_step )); break; fi
             done
         fi
-        pk_tokens "$ctx_tokens"; ctx_size=$PK_TOK
-        if [ -n "$_cs_w" ]; then pk_tokens "$_cs_w"; ctx_size="${ctx_size}/$PK_TOK"; fi
-        ctx_size=" (${ctx_size})"
+        # Only a window SMALLER than the model's is a warning worth a bracket.
+        if [ -n "$_cs_w" ] && [ "$_cs_w" -gt 0 ] && [ "$_cs_w" -lt "$ctx_model_win" ]; then
+            pk_tokens "$ctx_tokens"; ctx_size=$PK_TOK
+            pk_tokens "$_cs_w"
+            # U+1F5DC CLAMP + U+FE0F, written as bytes: the selector is invisible in an editor
+            # and dropped by some, so it lives in the source as escapes (guarded by a byte test).
+            ctx_size=" (${ctx_size}/${PK_TOK})"$'\xf0\x9f\x97\x9c\xef\xb8\x8f'
+        fi
     fi
 
     context_info=" ${ctx_color}${bar} ${ctx_pct}%${ctx_size}${RESET}"
+fi
+
+# --- The model, with the capacity of its context window: "[Opus 5.5 - 1M]" ---
+# context_window_size is the model window, so the label says how much the model can hold and
+# the bracket above only has to speak when compaction comes earlier. A display name that
+# already carries the size in a trailing "(1M context)" loses it, so the size is not said twice.
+model_label=$model
+# Stripped only when the size is put back: with no context_window_size, "(1M context)" is the
+# only place the capacity is said, and it stays.
+if [ -n "$ctx_model_win" ] && [ "$ctx_model_win" -gt 0 ]; then
+    case "$model_label" in *" ("*"context)") model_label=${model_label% (*} ;; esac
+    pk_tokens "$ctx_model_win"
+    model_label="${model_label} - ${PK_TOK}"
 fi
 
 # --- Rate limits (Claude.ai subscribers only, visible after the first answer) ---
@@ -3145,7 +3193,7 @@ printf "%s%s%s%s%s %s%s%s\n" \
     "${context_info}" \
     "${cache_info}" \
     "${plan_info}" \
-    "${GRAY}[${model}]${RESET}" \
+    "${GRAY}[${model_label}]${RESET}" \
     "${effort_info}${auto_info}" \
     "${cost_info}"
 

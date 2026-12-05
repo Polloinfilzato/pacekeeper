@@ -806,38 +806,79 @@ ctx_colour_of 70; equals "K16 no token count, 70%: orange" "orange" "$CTX_COL"
 ctx_colour_of 84; equals "K17 no token count, 84%: orange" "orange" "$CTX_COL"
 ctx_colour_of 85; equals "K18 no token count, 85%: red"    "red"    "$CTX_COL"; quiet "K18"
 
-# What is in and the window the percentage counts against, after it: "62% (186K/300K)".
-# W is not in the payload; it lies in 200t/(2p+1) < W <= 200t/(2p-1), and the model window
-# context_window_size is taken when it fits, the roundest figure inside otherwise.
-ctx_size_of() {   # $1 used%, $2 total_input_tokens, $3 context_window_size, $4 lang -> CTX_SIZE
-    local h raw tok="" win=""
-    h=$(new_home)
+# The bracket is a warning: "62% (186K/300K)" plus a clamp, only when the auto-compact window W
+# is SMALLER than the model window M, which the model label carries: "[Opus 5.5 - 1M]".
+# W is not in the payload; it lies in 200t/(2p+1) < W <= 200t/(2p-1), the bounds are kept per
+# session and intersected, and W is printed only once every value inside rounds to one figure
+# at a step no bigger than a fifth of W.
+CLAMP=$'\xf0\x9f\x97\x9c\xef\xb8\x8f'   # U+1F5DC + U+FE0F, byte for byte
+ctx_size_of() {   # $1 used%, $2 tokens, $3 context_window_size, $4 lang, $5 model name, $6 session id, $7 home to reuse -> CTX_SIZE, MODEL_LBL, CTX_HOME
+    local h raw tok="" win="" sid=""
+    h=${7:-$(new_home)}; CTX_HOME=$h
     [ -n "${2:-}" ] && tok=$(printf ',"total_input_tokens":%s' "$2")
     [ -n "${3:-}" ] && win=$(printf ',"context_window_size":%s' "$3")
-    printf '{"workspace":{"current_dir":"/tmp"},"model":{"display_name":"O"},"context_window":{"used_percentage":%s%s%s}}' "$1" "$tok" "$win" > "$h/in.json"
+    [ -n "${6:-}" ] && sid=$(printf ',"session_id":"%s"' "$6")
+    printf '{"workspace":{"current_dir":"/tmp"},"model":{"display_name":"%s"}%s,"context_window":{"used_percentage":%s%s%s}}' "${5:-O}" "$sid" "$1" "$tok" "$win" > "$h/in.json"
     raw=$(HOME="$h" TMPDIR="$h/tmp/" CC_STATUSLINE_LANG="${4:-en}" COLUMNS=200 bash "$SL" < "$h/in.json" 2>"$h/stderr.txt" | sed -n 1p)
     ERR=$(cat "$h/stderr.txt")
     raw=$(printf '%s' "$raw" | sed $'s/\033\\[[0-9;]*m//g')
     CTX_SIZE=$(printf '%s' "$raw" | sed "s/.* $1%//; s/ \\[.*//")
+    MODEL_LBL=$(printf '%s' "$raw" | sed 's/.* \[\([^]]*\)\].*/\1/')
 }
-ctx_size_of 10 30000 1000000;  equals "W1  300K auto-compact window on a 1M model: the window W, not M" " (30K/300K)"  "$CTX_SIZE"; quiet "W1"
-ctx_size_of 62 186000 1000000; equals "W2  the same window later in the session"                      " (186K/300K)" "$CTX_SIZE"
-ctx_size_of 3 30000 1000000;   equals "W3  no lower window: the model window"                          " (30K/1M)"    "$CTX_SIZE"
-ctx_size_of 15 30000 200000;   equals "W4  a 200K model"                                               " (30K/200K)"  "$CTX_SIZE"
-ctx_size_of 20 50000 1000000;  equals "W5  a window set to 250K: the roundest figure that fits"        " (50K/250K)"  "$CTX_SIZE"
-ctx_size_of 62 186000 "";      equals "W6  no model window in the payload: still derived"             " (186K/300K)" "$CTX_SIZE"
-ctx_size_of 12 "" 200000;      equals "W7  no token count (older Claude Code): no bracket at all"      ""             "$CTX_SIZE"; quiet "W7"
-ctx_size_of 12 "" "";          equals "W8  neither field: no bracket, and nothing else changes"        ""             "$CTX_SIZE"; quiet "W8"
-ctx_size_of 1 3000 1000000;    equals "W9  1% fits 200K..600K: ambiguous, so only the tokens"          " (3K)"        "$CTX_SIZE"
-ctx_size_of 40 600000 1500000; equals "W10 a fractional million keeps its decimal"                     " (600K/1.5M)" "$CTX_SIZE"
-ctx_size_of 40 600000 1500000 it; equals "W11 Italian: decimal comma"                                  " (600K/1,5M)" "$CTX_SIZE"
-ctx_size_of 10 30000 0;        equals "W12 a zero model window is ignored, W still derived"            " (30K/300K)"  "$CTX_SIZE"; quiet "W12"
-ctx_size_of 10 30000 '"abc"';  equals "W13 a model window that is no number is ignored"                " (30K/300K)"  "$CTX_SIZE"; quiet "W13"
-ctx_size_of 100 400000 1000000; equals "W14 clamped at 100%: no upper-bound guess, tokens only"        " (400K)"      "$CTX_SIZE"; quiet "W14"
-ctx_size_of 8 800 10000;       equals "W15 under a thousand tokens: the plain number"                  " (800/10K)"   "$CTX_SIZE"
-ctx_size_of 49 185500 380000;  equals "W16 tokens rounded to the nearest thousand"                     " (186K/380K)" "$CTX_SIZE"
-ctx_size_of 92 920000 1000000; equals "W17 tokens just under a million stay in K"                      " (920K/1M)"   "$CTX_SIZE"
-ctx_size_of 80 1200000 1500000; equals "W18 tokens past a million keep a decimal too"                  " (1.2M/1.5M)" "$CTX_SIZE"; quiet "W18"
+ctx_size_of 10 30000 1000000;  equals "CW1  300K auto-compact window on a 1M model: bracket and clamp"   " (30K/300K)$CLAMP"  "$CTX_SIZE"; quiet "CW1"
+                               equals "CW1b the model label carries the model window"                  "O - 1M"             "$MODEL_LBL"
+ctx_size_of 62 186000 1000000; equals "CW2  the same window later in the session"                      " (186K/300K)$CLAMP" "$CTX_SIZE"
+ctx_size_of 3 30000 1000000;   equals "CW3  compaction at the model window: no bracket"                ""                   "$CTX_SIZE"
+                               equals "CW3b ...and the label still says 1M"                            "O - 1M"             "$MODEL_LBL"
+ctx_size_of 15 30000 200000;   equals "CW4  a 200K model compacting at 200K: no bracket"               ""                   "$CTX_SIZE"
+                               equals "CW4b ...label 200K"                                             "O - 200K"           "$MODEL_LBL"
+ctx_size_of 40 100000 1000000; equals "CW5  a window set to 250K, at 40%"                              " (100K/250K)$CLAMP" "$CTX_SIZE"
+ctx_size_of 20 50000 1000000;  equals "CW5b ...at 20% it is 244K..256K, not yet known to a tenth"      ""                   "$CTX_SIZE"
+ctx_size_of 62 186000 "";      equals "CW6  no model window: nothing to compare, no bracket"           ""                   "$CTX_SIZE"
+                               equals "CW6b ...and the bare model name"                                "O"                  "$MODEL_LBL"
+ctx_size_of 12 "" 200000;      equals "CW7  no token count (older Claude Code): no bracket"            ""                   "$CTX_SIZE"; quiet "CW7"
+                               equals "CW7b ...the label still has the model window"                   "O - 200K"           "$MODEL_LBL"
+ctx_size_of 12 "" "";          equals "CW8  neither field: no bracket, bare name"                      "|O"                 "$CTX_SIZE|$MODEL_LBL"; quiet "CW8"
+ctx_size_of 1 3000 1000000;    equals "CW9  1% fits 200K..600K: ambiguous, so no bracket"              ""                   "$CTX_SIZE"
+ctx_size_of 40 600000 1500000; equals "CW10 a fractional million keeps its decimal"                    "O - 1.5M"           "$MODEL_LBL"
+ctx_size_of 40 600000 1500000 it; equals "CW11 Italian: decimal comma"                                 "O - 1,5M"           "$MODEL_LBL"
+ctx_size_of 10 30000 0;        equals "CW12 a zero model window is ignored"                            "|O"                 "$CTX_SIZE|$MODEL_LBL"; quiet "CW12"
+ctx_size_of 10 30000 '"abc"';  equals "CW13 a model window that is no number is ignored"               "|O"                 "$CTX_SIZE|$MODEL_LBL"; quiet "CW13"
+ctx_size_of 100 400000 1000000; equals "CW14 clamped at 100%: no upper-bound guess, no bracket"        ""                   "$CTX_SIZE"; quiet "CW14"
+ctx_size_of 12 "" 800;         equals "CW15 under a thousand: the plain number"                        "O - 800"            "$MODEL_LBL"
+ctx_size_of 49 185500 1000000; equals "CW16 380K at 49%: 375K..382K rounds to no single figure, no bracket" ""               "$CTX_SIZE"
+ctx_size_of 67 999499 2000000; equals "CW17 999,499 tokens stay in K"                                  " (999K/1.5M)$CLAMP" "$CTX_SIZE"
+ctx_size_of 67 999500 2000000; equals "CW17b 999,500 tokens round up to 1M"                            " (1M/1.5M)$CLAMP"   "$CTX_SIZE"
+ctx_size_of 80 1200000 2000000; equals "CW18 tokens past a million keep a decimal too"                 " (1.2M/1.5M)$CLAMP" "$CTX_SIZE"; quiet "CW18"
+                               equals "CW18b ...and the model label 2M"                                "O - 2M"             "$MODEL_LBL"
+ctx_size_of 3 30000 1000000 en "Opus 5.5 (1M context)"
+equals "CW19 a display name that already says (1M context) does not say it twice" "Opus 5.5 - 1M" "$MODEL_LBL"
+
+# The cases an adversarial review (Codex, 2026-12-05) built against "the roundest figure that fits".
+ctx_size_of 10 31000 1000000;  equals "CW20 a 310K window at 10% is not printed as 300K"              ""                   "$CTX_SIZE"; quiet "CW20"
+ctx_size_of 100 160000 1000000; equals "CW21 clamped at 100% past a 150K window: no 100K invented"     ""                   "$CTX_SIZE"
+ctx_size_of 1 1000 200000;     equals "CW22 1% fits the 200K model window and 100K alike: no bracket"  ""                   "$CTX_SIZE"
+
+# The bounds are remembered per session. W=380K: at 49% (185,500 tokens) it is 374,748..382,474,
+# at 50% (191,000) 378,218..385,858 - alone the second rounds to 400K - and together 378,218..
+# 382,474, which is 380K at the 5K step.
+ctx_size_of 50 191000 1000000; equals "CW23 alone, 50% of 380K is only known to a fifth"              " (191K/400K)$CLAMP" "$CTX_SIZE"
+ctx_size_of 49 185500 1000000 en O sess-a;            _h=$CTX_HOME
+ctx_size_of 50 191000 1000000 en O sess-a "$_h"; equals "CW24 the same session remembers, and narrows it to 380K" " (191K/380K)$CLAMP" "$CTX_SIZE"; quiet "CW24"
+ctx_size_of 50 191000 1000000 en O sess-b "$_h"; equals "CW25 another session does not inherit the record"         " (191K/400K)$CLAMP" "$CTX_SIZE"
+ctx_size_of 3 30000 1000000 en O sess-a "$_h";   equals "CW26 bounds that stop overlapping (a new /autocompact) start again" "" "$CTX_SIZE"
+ctx_size_of 49 185500 2000000 en O sess-a "$_h"; equals "CW27 a new model window starts the record again" "" "$CTX_SIZE"; quiet "CW27"
+ctx_size_of 50 191000 1000000 en O 'x/../../y' "$_h"; equals "CW28 a session id with path characters is not used as a file name" " (191K/400K)$CLAMP" "$CTX_SIZE"; quiet "CW28"
+
+# The follow-up review (Codex, 2026-12-05): a record that still overlaps after the window changed.
+# W=700K at 90% leaves 696,133..703,910; back to the 1M model window, a compaction brings the
+# conversation to 10,000 tokens (1%), whose bounds 666,667..2,000,000 overlap the old record.
+ctx_size_of 90 630000 1000000 en O sess-c;           _h=$CTX_HOME
+equals "CW29 700K at 90%: the warning"                     " (630K/700K)$CLAMP" "$CTX_SIZE"
+ctx_size_of 1 10000 1000000 en O sess-c "$_h"
+equals "CW30 back to 1M: a reading compatible with M shows no stale 700K" "" "$CTX_SIZE"; quiet "CW30"
+ctx_size_of 3 30000 "" en "Opus 5 (1M context)"
+equals "CW31 no model window: the (1M context) of the name is the only size, and stays" "Opus 5 (1M context)" "$MODEL_LBL"
 
 # ==================================================================== 4. cost
 section "The five-hour pace: how much sooner the quota dies than the window reopens"
