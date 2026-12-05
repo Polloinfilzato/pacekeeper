@@ -21,7 +21,7 @@ window does — so you are a little ahead of yourself.* When the first bracket g
 amber you are burning faster than the window refills.
 
 ```
- pacekeeper   main* ↑1 ██████░░░░ 62% [Opus 5] [high]
+ pacekeeper   main* ↑1 ██████░░░░ 62% of 300K [Opus 5] [high]
   5h left 78% · resets in 1h 12m (-2h 42m)   │   7d d3/7 left 58% · resets in 4d 6h (today still 0.9% of 14.3%) (+2.7% | +4h 34m)   │   Max 5x (-12d)
   bmad 7-4 ⏵ 47m (dev-running)
 ```
@@ -43,7 +43,7 @@ Or, without cloning — note the **version tag**, not a branch, so what you inst
 that was actually tried rather than whatever was pushed a minute ago:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Polloinfilzato/pacekeeper/v1.4.16/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/Polloinfilzato/pacekeeper/v1.4.17/install.sh | bash
 ```
 
 The questions still work through a pipe: they are read from your terminal, not from standard
@@ -106,7 +106,7 @@ honestly be offered: an update could take any of these numbers away without warn
 The same command, at the newer tag — the installer is the updater:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Polloinfilzato/pacekeeper/v1.4.16/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/Polloinfilzato/pacekeeper/v1.4.17/install.sh | bash
 ```
 
 or, from a clone, `git pull && ./install.sh`. What happens on a machine that already has it:
@@ -228,7 +228,7 @@ never render at all.
 |---|---|---|
 | **Folder** | `pacekeeper` | always |
 | **Git** | ` main*+ ↑2 ↓1` | inside a git repository |
-| **Context** | `██████░░░░ 62%` | once the conversation has a measurable size |
+| **Context** | `██████░░░░ 62% of 300K` | once the conversation has a measurable size |
 | **Cache** | `cache ⬤  47m` / `cache ◌` | when the transcript is readable |
 | **Plan register** | `⛭ 2/3 · 4/9` | when a long-running plan file exists |
 | **Model** | `[Opus 5]` | always |
@@ -242,7 +242,7 @@ is not. Uses Nerd Font glyphs, so without one of those fonts you will see two pl
 where the icons are. Cached for a few seconds, because `git status` on a large repository is not
 free — which means it can be a few seconds behind reality.
 
-**Context.** A ten-block bar plus the percentage. This is the one number people mistake for
+**Context.** A ten-block bar plus the percentage, and the size of the window that percentage counts against (`62% of 300K`). This is the one number people mistake for
 progress: it is how full *this conversation* is, and it has nothing to do with how much
 subscription you have left. Since Claude Code 2.1.336 the percentage is measured against the
 auto-compact window, as `/context` does, not against the model's full window. Compaction fires
@@ -260,6 +260,12 @@ way to compaction, red from 95%. Red means the conversation is about to be compa
 The window is worked out from the token count Claude Code sends alongside the percentage, and
 `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` and `CLAUDE_CODE_MAX_OUTPUT_TOKENS` are taken into account. A
 Claude Code that sends no token count gets a fixed orange from 70% and red from 85%.
+
+The size after the percentage is that same window — the one `/context` shows — not the model's
+full window: a 1M model compacting at 300K reads `of 300K`. Claude Code does not send it, so it
+is worked out the same way, as the model window when that fits the figures and the roundest size
+that does otherwise. In the rare case two sizes fit equally well (a conversation at 1%, say) it is
+left out rather than guessed.
 
 **Cache.** `⬤` with a countdown means the prompt cache for this session is still warm: picking
 the conversation back up costs a fraction. `◌` means it has gone cold and the next turn re-buys

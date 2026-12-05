@@ -207,6 +207,7 @@ input=$(cat)
     read -r effort_level
     read -r session_id
     read -r ctx_tokens
+    read -r ctx_model_win
 } <<EOF
 $(echo "$input" | jq -r '
     (.workspace.current_dir // ""),
@@ -219,7 +220,8 @@ $(echo "$input" | jq -r '
     (.rate_limits.seven_day.resets_at // .rate_limits.sevenDay.resetsAt // .rateLimits.sevenDay.resetsAt // ""),
     (.effort.level // ""),
     (.session_id // ""),
-    (.context_window.total_input_tokens // "")
+    (.context_window.total_input_tokens // ""),
+    (.context_window.context_window_size // "")
 ' 2>/dev/null)
 EOF
 
@@ -273,6 +275,8 @@ pk_int "$ctx_tokens" || ctx_tokens=""
 # Ten digits at most: a token count past a billion is a broken field, and the arithmetic
 # below multiplies it by 200, which a twenty-digit value would overflow into a negative.
 [ "${#ctx_tokens}" -le 10 ] || ctx_tokens=""
+pk_int "$ctx_model_win" || ctx_model_win=""
+[ "${#ctx_model_win}" -le 10 ] || ctx_model_win=""
 [ "$ctx_pct" -le 100 ] 2>/dev/null || ctx_pct=100
 pk_pct "$five_pct"   || five_pct=""
 pk_pct "$week_pct"   || week_pct=""
@@ -756,7 +760,52 @@ if [ "$ctx_pct" -gt 0 ] 2>/dev/null; then
         ctx_color="$ORANGE"
     fi
 
-    context_info=" ${ctx_color}${bar} ${ctx_pct}%${RESET}"
+    # HOW BIG THE WINDOW IS, so "62%" says 62% of what. The window shown is the one the
+    # percentage counts against - the auto-compact window W, the same one /context shows - not
+    # the model window: on a 1M model compacting at 300K, "62% of 1M" would be a lie by 700K.
+    # W is not in the payload; context_window_size is the MODEL window M. Both bounds of W follow
+    # from the rounding (Math.round, half up): round(100*t/W) = p holds exactly for
+    # 200t/(2p+1) < W <= 200t/(2p-1). M is taken when it lies inside - the common case, and the
+    # only one on Claude Code 2.1.335 and older, which counted against M. Otherwise the roundest
+    # number inside: W is a model window or a setting of at least 100,000 that people type in
+    # round figures. If two equally round figures fit, nothing is shown: a size that could be
+    # either is not worth printing. Measured on a real start (some 30,000 tokens already in): a
+    # 300K window reads 10% and the bounds are 285,714..315,789 - only 300K fits.
+    ctx_size=""
+    _cs_w=""
+    if [ -n "$ctx_tokens" ] && [ "$ctx_tokens" -gt 0 ]; then
+        _cs_lo=$(( ctx_tokens * 200 / (2 * ctx_pct + 1) + 1 ))
+        if [ "$ctx_pct" -ge 100 ]; then
+            _cs_lo=1      # clamped at 100: the context may already be past W
+        fi
+        _cs_hi=$(( ctx_tokens * 200 / (2 * ctx_pct - 1) ))
+        if [ -n "$ctx_model_win" ] && [ "$ctx_model_win" -ge "$_cs_lo" ] && [ "$ctx_model_win" -le "$_cs_hi" ]; then
+            _cs_w=$ctx_model_win
+        else
+            for _cs_step in 100000 50000 10000 5000 1000; do
+                _cs_first=$(( (_cs_lo + _cs_step - 1) / _cs_step * _cs_step ))
+                [ "$_cs_first" -gt "$_cs_hi" ] && continue
+                [ $(( _cs_first + _cs_step )) -gt "$_cs_hi" ] && _cs_w=$_cs_first
+                break
+            done
+        fi
+    elif [ -n "$ctx_model_win" ] && [ "$ctx_model_win" -gt 0 ]; then
+        _cs_w=$ctx_model_win      # no token count: an older Claude Code, which counted against M
+    fi
+    if [ -n "$_cs_w" ] && [ "$_cs_w" -gt 0 ]; then
+        if [ $(( _cs_w % 1000000 )) -eq 0 ]; then
+            ctx_size="$(( _cs_w / 1000000 ))M"
+        elif [ "$_cs_w" -ge 1000000 ]; then
+            _cs_d=$(( (_cs_w + 50000) / 100000 ))
+            if [ $(( _cs_d % 10 )) -eq 0 ]; then ctx_size="$(( _cs_d / 10 ))M"
+            else ctx_size="$(( _cs_d / 10 ))${T_DECSEP}$(( _cs_d % 10 ))M"; fi
+        else
+            ctx_size="$(( (_cs_w + 500) / 1000 ))K"
+        fi
+        ctx_size=" ${T_OF} ${ctx_size}"
+    fi
+
+    context_info=" ${ctx_color}${bar} ${ctx_pct}%${ctx_size}${RESET}"
 fi
 
 # --- Rate limits (Claude.ai subscribers only, visible after the first answer) ---

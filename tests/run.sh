@@ -806,6 +806,35 @@ ctx_colour_of 70; equals "K16 no token count, 70%: orange" "orange" "$CTX_COL"
 ctx_colour_of 84; equals "K17 no token count, 84%: orange" "orange" "$CTX_COL"
 ctx_colour_of 85; equals "K18 no token count, 85%: red"    "red"    "$CTX_COL"; quiet "K18"
 
+# The size of the window the percentage counts against, printed after it: "62% of 300K".
+# W is not in the payload; it lies in 200t/(2p+1) < W <= 200t/(2p-1), and the model window
+# context_window_size is taken when it fits, the roundest figure inside otherwise.
+ctx_size_of() {   # $1 used%, $2 total_input_tokens, $3 context_window_size, $4 lang -> CTX_SIZE
+    local h raw tok="" win=""
+    h=$(new_home)
+    [ -n "${2:-}" ] && tok=$(printf ',"total_input_tokens":%s' "$2")
+    [ -n "${3:-}" ] && win=$(printf ',"context_window_size":%s' "$3")
+    printf '{"workspace":{"current_dir":"/tmp"},"model":{"display_name":"O"},"context_window":{"used_percentage":%s%s%s}}' "$1" "$tok" "$win" > "$h/in.json"
+    raw=$(HOME="$h" TMPDIR="$h/tmp/" CC_STATUSLINE_LANG="${4:-en}" COLUMNS=200 bash "$SL" < "$h/in.json" 2>"$h/stderr.txt" | sed -n 1p)
+    ERR=$(cat "$h/stderr.txt")
+    raw=$(printf '%s' "$raw" | sed $'s/\033\\[[0-9;]*m//g')
+    CTX_SIZE=$(printf '%s' "$raw" | sed "s/.* $1%//; s/ \\[.*//")
+}
+ctx_size_of 10 30000 1000000;  equals "W1  300K auto-compact window on a 1M model: the window W, not M" " of 300K" "$CTX_SIZE"; quiet "W1"
+ctx_size_of 62 186000 1000000; equals "W2  the same window later in the session"                      " of 300K" "$CTX_SIZE"
+ctx_size_of 3 30000 1000000;   equals "W3  no lower window: the model window"                          " of 1M"   "$CTX_SIZE"
+ctx_size_of 15 30000 200000;   equals "W4  a 200K model"                                               " of 200K" "$CTX_SIZE"
+ctx_size_of 20 50000 1000000;  equals "W5  a window set to 250K: the roundest figure that fits"        " of 250K" "$CTX_SIZE"
+ctx_size_of 62 186000 "";      equals "W6  no model window in the payload: still derived"             " of 300K" "$CTX_SIZE"
+ctx_size_of 12 "" 200000;      equals "W7  no token count (older Claude Code): the model window"       " of 200K" "$CTX_SIZE"
+ctx_size_of 12 "" "";          equals "W8  neither field: no size, and nothing else changes"           ""         "$CTX_SIZE"; quiet "W8"
+ctx_size_of 1 3000 1000000;    equals "W9  1% fits 200K..600K: ambiguous, so nothing is printed"       ""         "$CTX_SIZE"
+ctx_size_of 40 600000 1500000; equals "W10 a fractional million keeps its decimal"                     " of 1.5M" "$CTX_SIZE"
+ctx_size_of 40 600000 1500000 it; equals "W11 Italian: its own word and decimal comma"                 " su 1,5M" "$CTX_SIZE"
+ctx_size_of 10 30000 0;        equals "W12 a zero model window is ignored, W still derived"            " of 300K" "$CTX_SIZE"; quiet "W12"
+ctx_size_of 10 30000 '"abc"';  equals "W13 a model window that is no number is ignored"                " of 300K" "$CTX_SIZE"; quiet "W13"
+ctx_size_of 100 400000 1000000; equals "W14 clamped at 100%: no upper-bound guess"                     ""         "$CTX_SIZE"; quiet "W14"
+
 # ==================================================================== 4. cost
 section "The five-hour pace: how much sooner the quota dies than the window reopens"
 
