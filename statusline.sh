@@ -689,6 +689,22 @@ fi
 # --- Directory ---
 dir_display="${BLUE}${dir}${RESET}"
 
+# A token count in the short form the context block uses: 850, 186K, 1M, 1.5M (the decimal
+# separator follows the language). Rounded to the nearest unit shown. Sets PK_TOK instead of
+# printing it, so the two calls per render cost no subshell.
+pk_tokens() {
+    local n=$1 d
+    if [ "$n" -lt 1000 ]; then
+        PK_TOK=$n
+    elif [ "$n" -lt 999500 ]; then
+        PK_TOK="$(( (n + 500) / 1000 ))K"
+    else
+        d=$(( (n + 50000) / 100000 ))
+        if [ $(( d % 10 )) -eq 0 ]; then PK_TOK="$(( d / 10 ))M"
+        else PK_TOK="$(( d / 10 ))${T_DECSEP}$(( d % 10 ))M"; fi
+    fi
+}
+
 # --- Context window (uses used_percentage from the JSON) ---
 context_info=""
 
@@ -760,17 +776,21 @@ if [ "$ctx_pct" -gt 0 ] 2>/dev/null; then
         ctx_color="$ORANGE"
     fi
 
-    # HOW BIG THE WINDOW IS, so "62%" says 62% of what. The window shown is the one the
-    # percentage counts against - the auto-compact window W, the same one /context shows - not
-    # the model window: on a 1M model compacting at 300K, "62% of 1M" would be a lie by 700K.
+    # HOW MUCH IS IN, OUT OF HOW MUCH: "62% (186K/300K)", so the percentage says 62% of what.
+    # The tokens are total_input_tokens, the exact numerator of used_percentage. The window
+    # shown is the one the percentage counts against - the auto-compact window W, the same one
+    # /context shows - not the model window: on a 1M model compacting at 300K, "/1M" would
+    # overstate the room by 700K.
     # W is not in the payload; context_window_size is the MODEL window M. Both bounds of W follow
     # from the rounding (Math.round, half up): round(100*t/W) = p holds exactly for
     # 200t/(2p+1) < W <= 200t/(2p-1). M is taken when it lies inside - the common case, and the
     # only one on Claude Code 2.1.335 and older, which counted against M. Otherwise the roundest
     # number inside: W is a model window or a setting of at least 100,000 that people type in
-    # round figures. If two equally round figures fit, nothing is shown: a size that could be
-    # either is not worth printing. Measured on a real start (some 30,000 tokens already in): a
-    # 300K window reads 10% and the bounds are 285,714..315,789 - only 300K fits.
+    # round figures. If two equally round figures fit, only the tokens are shown: a size that
+    # could be either is not worth printing. Worked example, a typical start (some 30,000 tokens
+    # in): a 300K window reads 10% and the bounds are 285,714..315,789 - only 300K fits.
+    # With no token count (an older Claude Code) the bracket is left out altogether: a lone
+    # window size would read as the amount used.
     ctx_size=""
     _cs_w=""
     if [ -n "$ctx_tokens" ] && [ "$ctx_tokens" -gt 0 ]; then
@@ -789,20 +809,9 @@ if [ "$ctx_pct" -gt 0 ] 2>/dev/null; then
                 break
             done
         fi
-    elif [ -n "$ctx_model_win" ] && [ "$ctx_model_win" -gt 0 ]; then
-        _cs_w=$ctx_model_win      # no token count: an older Claude Code, which counted against M
-    fi
-    if [ -n "$_cs_w" ] && [ "$_cs_w" -gt 0 ]; then
-        if [ $(( _cs_w % 1000000 )) -eq 0 ]; then
-            ctx_size="$(( _cs_w / 1000000 ))M"
-        elif [ "$_cs_w" -ge 1000000 ]; then
-            _cs_d=$(( (_cs_w + 50000) / 100000 ))
-            if [ $(( _cs_d % 10 )) -eq 0 ]; then ctx_size="$(( _cs_d / 10 ))M"
-            else ctx_size="$(( _cs_d / 10 ))${T_DECSEP}$(( _cs_d % 10 ))M"; fi
-        else
-            ctx_size="$(( (_cs_w + 500) / 1000 ))K"
-        fi
-        ctx_size=" ${T_OF} ${ctx_size}"
+        pk_tokens "$ctx_tokens"; ctx_size=$PK_TOK
+        if [ -n "$_cs_w" ]; then pk_tokens "$_cs_w"; ctx_size="${ctx_size}/$PK_TOK"; fi
+        ctx_size=" (${ctx_size})"
     fi
 
     context_info=" ${ctx_color}${bar} ${ctx_pct}%${ctx_size}${RESET}"
