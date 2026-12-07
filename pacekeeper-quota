@@ -47,6 +47,17 @@ Fields:
   used_pct   percentage of the weekly window consumed
   balance    SIGNED: positive is still spendable today, negative is already borrowed
   age_s      how old the reading is
+
+  The figures the status line prints, as it rounds them (null when the line has none, or
+  when it is an older status line that did not write them):
+  five_pace_s     five-hour pace in seconds, signed, rounded to the minute: + = too fast
+  five_pace_band  G within, A or R too fast, Y too slow
+  week_pace_s     seven-day pace in seconds, signed, rounded to the minute; 0 when it reads 0h
+  week_pace_pp    the same in percentage points, signed, one decimal; 0 when it reads 0h
+  week_pace_band  as five_pace_band
+  day_share       the share of one full day, the "of 21.0%" in the bracket
+  week_span_s     the real span of the window, in seconds
+  week_end_ts     where the window really ends (epoch): the reset, or an announced restart
 EOF
             exit 0 ;;
         *) printf 'unknown option: %s\n' "$arg" >&2; exit 2 ;;
@@ -76,6 +87,8 @@ fail() {
 # The file is plain KEY=value written by us, but it is still someone else's file on
 # disk: read it by parsing, never by sourcing it into this shell.
 day_idx=""; balance=""; over=""; week_used_pct=""; week_days=""; ts=""
+five_pace_s=""; five_pace_band=""; week_pace_s=""; week_pace_pp=""; week_pace_band=""
+day_share=""; week_span_s=""; week_end_ts=""
 while IFS='=' read -r key value; do
     case "$key" in
         day_idx)       day_idx=$value ;;
@@ -84,6 +97,14 @@ while IFS='=' read -r key value; do
         week_used_pct) week_used_pct=$value ;;
         week_days)     week_days=$value ;;
         ts)            ts=$value ;;
+        five_pace_s)    five_pace_s=$value ;;
+        five_pace_band) five_pace_band=$value ;;
+        week_pace_s)    week_pace_s=$value ;;
+        week_pace_pp)   week_pace_pp=$value ;;
+        week_pace_band) week_pace_band=$value ;;
+        day_share)      day_share=$value ;;
+        week_span_s)    week_span_s=$value ;;
+        week_end_ts)    week_end_ts=$value ;;
     esac
 done < "$STATE"
 
@@ -118,6 +139,28 @@ is_num "$balance"                  || fail "balance is not a number"
 case "$over" in 0|1) : ;; *)          fail "over is neither 0 nor 1" ;; esac
 [ -z "$week_used_pct" ] || is_num "$week_used_pct" || fail "week_used_pct is not a number"
 is_int "$MAX_AGE"                  || fail "PACEKEEPER_MAX_AGE is not a whole number"
+
+# The printed figures (statusline.sh, "THE FIGURES THE LINE PRINTS"). ABSENT OR EMPTY is fine and
+# means the line has no such figure, or is older than these keys: they leave here as null.
+# PRESENT BUT MALFORMED is not fine, for the same reason as every field above.
+is_sint() { is_int "${1#-}"; }
+is_snum() { is_num "${1#-}"; }
+is_band() { case "$1" in G|A|R|Y) return 0 ;; *) return 1 ;; esac; }
+[ -z "$five_pace_s" ]    || is_sint "$five_pace_s"    || fail "five_pace_s is not a whole number"
+[ -z "$five_pace_band" ] || is_band "$five_pace_band" || fail "five_pace_band is not one of G A R Y"
+[ -z "$week_pace_s" ]    || is_sint "$week_pace_s"    || fail "week_pace_s is not a whole number"
+[ -z "$week_pace_pp" ]   || is_snum "$week_pace_pp"   || fail "week_pace_pp is not a number"
+[ -z "$week_pace_band" ] || is_band "$week_pace_band" || fail "week_pace_band is not one of G A R Y"
+[ -z "$day_share" ]      || is_num "$day_share"       || fail "day_share is not a number"
+[ -z "$week_span_s" ]    || is_int "$week_span_s"     || fail "week_span_s is not a whole number"
+[ -z "$week_end_ts" ]    || is_int "$week_end_ts"     || fail "week_end_ts is not a whole number"
+# A pace in time and the same pace in points never disagree in sign on the line; here neither.
+if [ -n "$week_pace_s" ] && [ -n "$week_pace_pp" ]; then
+    case "$week_pace_s/$week_pace_pp" in
+        -*/-*|0/0|[1-9]*/[0-9]*) : ;;
+        *) fail "week_pace_s and week_pace_pp disagree in sign" ;;
+    esac
+fi
 [ "$MAX_AGE" -le 31536000 ] 2>/dev/null || fail "PACEKEEPER_MAX_AGE is absurdly large"
 
 # Trap 1. ABSENT is fine and means 7: an older status line did not write this field, and
@@ -159,10 +202,16 @@ else
     verdict="still ${balance}% today"
 fi
 
+# null for an absent figure; a band is a string, every other figure a number
+jv()  { if [ -n "$1" ]; then printf '%s' "$1"; else printf 'null'; fi; }
+jsv() { if [ -n "$1" ]; then printf '"%s"' "$1"; else printf 'null'; fi; }
+
 if [ "$FORMAT" = json ]; then
-    printf '{"ok":true,"day":%s,"days":%s,"used_pct":%s,"balance":%s,"over":%s,"age_s":%s}\n' \
+    printf '{"ok":true,"day":%s,"days":%s,"used_pct":%s,"balance":%s,"over":%s,"age_s":%s,"five_pace_s":%s,"five_pace_band":%s,"week_pace_s":%s,"week_pace_pp":%s,"week_pace_band":%s,"day_share":%s,"week_span_s":%s,"week_end_ts":%s}\n' \
         "$day_idx" "$week_days" "${week_used_pct:-0}" "$signed" \
-        "$( [ "$over" = "1" ] && printf 'true' || printf 'false' )" "$age"
+        "$( [ "$over" = "1" ] && printf 'true' || printf 'false' )" "$age" \
+        "$(jv "$five_pace_s")" "$(jsv "$five_pace_band")" "$(jv "$week_pace_s")" "$(jv "$week_pace_pp")" \
+        "$(jsv "$week_pace_band")" "$(jv "$day_share")" "$(jv "$week_span_s")" "$(jv "$week_end_ts")"
 else
     printf 'day %s/%s · %s%% of the week used · %s · read %ss ago\n' \
         "$day_idx" "$week_days" "${week_used_pct:-0}" "$verdict" "$age"

@@ -1039,6 +1039,41 @@ render "$h" "$(payload 22.5 41.2)"
 [ -e "$h/.claude/rate-limits.json" ] && ok || bad "U   publishing on: rate-limits.json" "present" "absent"
 [ -e "$h/.claude/quota-state" ]     && ok || bad "U   publishing on: quota-state"     "present" "absent"
 
+# ============================================ 5b. the printed figures, exported
+section "quota-state carries the figures the line prints, for a reader that draws them elsewhere"
+
+QR="$REPO/pacekeeper-quota"
+h=$(new_home); conf "$h" "$(printf 'PUBLISH_STATE=yes\n')"
+render "$h" "$(payload 90 80)"
+qs=$(cat "$h/.claude/quota-state" 2>/dev/null)
+equals "X1  the six original keys come first, in their order" \
+    "day_idx balance over week_used_pct week_days ts" "$(printf '%s\n' "$qs" | sed -n '1,6p' | cut -d= -f1 | tr '\n' ' ' | sed 's/ $//')"
+equals "X1b and the eight printed figures after them" \
+    "five_pace_s five_pace_band week_pace_s week_pace_pp week_pace_band day_share week_span_s week_end_ts" \
+    "$(printf '%s\n' "$qs" | sed -n '7,14p' | cut -d= -f1 | tr '\n' ' ' | sed 's/ $//')"
+js=$(PACEKEEPER_STATE="$h/.claude/quota-state" "$QR" --json); rc=$?
+equals "X2  the reader accepts them" "0" "$rc"
+pp=$(printf '%s' "$L2" | sed -n 's/.*7d pace \([+-][0-9.]*\)%.*/\1/p')
+has "X3  week_pace_pp is the printed seven-day figure ($pp)" "\"week_pace_pp\":${pp#+}," "$js"
+sh=$(printf '%s' "$L2" | sed -n 's/.* of \([0-9.]*\)%).*/\1/p')
+has "X4  day_share is the printed share of a day ($sh)" "\"day_share\":$sh," "$js"
+has "X5  a fast five hours is too fast in band too" '"five_pace_band":"R"' "$js"
+f5=$(printf '%s\n' "$qs" | sed -n 's/^five_pace_s=//p')
+p5=$(printf '%s' "$L2" | sed -n 's/.*(+\([0-9]*\)h \([0-9]*\)m).*/\1 \2/p')
+equals "X6  five_pace_s is the printed (+Hh Mm)" "$(( ${p5% *} * 3600 + ${p5#* } * 60 ))" "$f5"
+printf 'day_idx=2\nbalance=1.0\nover=0\nweek_used_pct=20\nweek_days=7\nts=%s\n' "$(date +%s)" > "$h/old-state"
+js=$(PACEKEEPER_STATE="$h/old-state" "$QR" --json); rc=$?
+equals "X7  a quota-state from an older line still reads" "0" "$rc"
+has "X7b and its missing figures are null" '"five_pace_s":null,"five_pace_band":null,"week_pace_s":null' "$js"
+printf 'day_idx=2\nbalance=1.0\nover=0\nweek_used_pct=20\nweek_days=7\nts=%s\nfive_pace_band=Q\n' "$(date +%s)" > "$h/bad-state"
+PACEKEEPER_STATE="$h/bad-state" "$QR" --json >/dev/null; rc=$?
+equals "X8  a malformed figure makes the reading untrustworthy" "2" "$rc"
+printf 'day_idx=2\nbalance=1.0\nover=0\nweek_used_pct=20\nweek_days=7\nts=%s\nweek_pace_s=600\nweek_pace_pp=-0.1\n' "$(date +%s)" > "$h/bad-state"
+PACEKEEPER_STATE="$h/bad-state" "$QR" --json >/dev/null; rc=$?
+equals "X9  a pace whose two units disagree in sign is refused" "2" "$rc"
+txt_old=$(PACEKEEPER_STATE="$h/old-state" "$QR"); txt_new=$(PACEKEEPER_STATE="$h/.claude/quota-state" "$QR")
+matches "X10 the text line is unchanged in shape" '^day 4/7 · 80% of the week used · over by 22\.9% · read [0-9]+s ago$' "$txt_new"
+
 # ================================================== 5a. the readings log
 section "The readings log: one line per NEW reading, kept across sessions"
 

@@ -1640,27 +1640,7 @@ $(LC_ALL=C awk -v p="$week_pct" -v s="$week_rem" -v span="$week_span" -v dsep="$
 EOF
     wc_=$(pick_color "$week_col")
 
-    # Exposes the 7-day numbers to whoever does NOT receive the status line JSON
-    # (unattended sessions, which have to respect its spending ceiling).
-    # Atomic write: a reader must never be able to see a half-written file.
-    # ONLY if our snapshot won the freshness comparison above. Without this condition every
-    # open session rewrote its own numbers here on every redraw, including one that had been
-    # idle for hours, and since `ts` is reset to "now" the stale data presented itself as
-    # fresh. Measured 2026-09-03 at 19:10: the spend guard read 66% (the value from before
-    # the 15:41 reset) while the live number was 2%, and it blocked good work. It is the same
-    # disease already cured for `rate-limits.json` on 2026-08-20: the cure had never been
-    # extended to the file the guard actually reads. Here it errs in BOTH directions, so
-    # "err on the strict side" is not enough: when nobody is fresh the file simply stays
-    # behind and carries its `ts`, which the reader already checks (MAX_AGE) - an admittedly
-    # old file beats one that lies.
-    if [ "$has_wreset" = true ] && [ "$PK_PUBLISH" != no ] \
-       && [ "${_rl_write:-no}" = yes ] && [ "${_rl_fresh:-no}" = yes ] \
-       && [ "${_rl_took_lock:-no}" = yes ]; then
-        { printf 'day_idx=%s\nbalance=%s\nover=%s\nweek_used_pct=%s\nweek_days=%s\nts=%s\n' \
-            "$day_idx" "${balance//,/.}" "$over" "$week_pct" "${week_days:-7}" "$now" \
-            > "$HOME/.claude/quota-state.tmp.$$" \
-            && mv -f "$HOME/.claude/quota-state.tmp.$$" "$HOME/.claude/quota-state"; } 2>/dev/null
-    fi
+    # (The write of quota-state lives below the SEVEN-DAY PACE: it carries that figure too.)
 
     # --- The SEVEN-DAY PACE, the exact twin of the five-hour one -------------------------
     # Asked for by Ema on 2026-09-05 20:43, in as many words: «voglio concettualmente la
@@ -1767,6 +1747,54 @@ EOF
             week_pace_paren="${_wp_c}(${_wp_txt})${GRAY}"
             week_pace_block="${GRAY}7d ${T_PACE} ${_wp_c}${_wp_txt}${GRAY}"
         fi
+    fi
+
+    # Exposes the 7-day numbers to whoever does NOT receive the status line JSON
+    # (unattended sessions, which have to respect its spending ceiling).
+    # Atomic write: a reader must never be able to see a half-written file.
+    # ONLY if our snapshot won the freshness comparison above. Without this condition every
+    # open session rewrote its own numbers here on every redraw, including one that had been
+    # idle for hours, and since `ts` is reset to "now" the stale data presented itself as
+    # fresh. Measured 2026-09-03 at 19:10: the spend guard read 66% (the value from before
+    # the 15:41 reset) while the live number was 2%, and it blocked good work. It is the same
+    # disease already cured for `rate-limits.json` on 2026-08-20: the cure had never been
+    # extended to the file the guard actually reads. Here it errs in BOTH directions, so
+    # "err on the strict side" is not enough: when nobody is fresh the file simply stays
+    # behind and carries its `ts`, which the reader already checks (MAX_AGE) - an admittedly
+    # old file beats one that lies.
+    # THE FIGURES THE LINE PRINTS, FOR A READER THAT DRAWS THEM ELSEWHERE (asked for by Ema on
+    # 2026-12-07: «quelli che mi comunica pacekeeper sono quelli che vorrei leggere anche sullo
+    # Stream Deck»). Appended after the six original keys, so every existing reader, which
+    # picks keys by name, reads exactly what it read before. They are the figures as PRINTED,
+    # rounded the way the line rounds them, never a second computation for someone else to
+    # redo: a reader that recomputed them would drift from the line the day either changes.
+    #   five_pace_s     the five-hour pace in seconds, signed, rounded to the minute (the "(+4m)")
+    #   five_pace_band  its colour band: G within, A/R too fast, Y too slow
+    #   week_pace_s     the seven-day pace in seconds, signed, rounded to the minute; 0 when it prints 0h
+    #   week_pace_pp    the same in percentage points as printed, signed, dot decimal; 0 when 0h
+    #   week_pace_band  its colour band, as above
+    #   day_share       the share of one full day, the "of 21.0%" in the bracket
+    #   week_span_s     the real span of the window in seconds (fewer than 7 days after a restart)
+    #   week_end_ts     where the window really ends: the reset, or an announced restart before it
+    # Empty when the line has no such figure (no five-hour data, a window with no pace).
+    _ex_f5=""; _ex_b5=""
+    if [ -n "${five_pace:-}" ]; then _ex_f5="${_fp_sec:-}"; _ex_b5="${_fp_col:-}"; fi
+    _ex_w7=""; _ex_p7=""; _ex_b7=""
+    if [ -n "${week_pace_bare:-}" ]; then
+        if [ "$_wp_abs" -lt 60 ]; then _ex_w7=0; _ex_p7=0
+        elif [ "$_wp_sec" -lt 0 ]; then _ex_w7="-$_wp_abs"; _ex_p7="-${_wp_pp//,/.}"
+        else _ex_w7="$_wp_abs"; _ex_p7="${_wp_pp//,/.}"; fi
+        _ex_b7="$_wp_col"
+    fi
+    if [ "$has_wreset" = true ] && [ "$PK_PUBLISH" != no ] \
+       && [ "${_rl_write:-no}" = yes ] && [ "${_rl_fresh:-no}" = yes ] \
+       && [ "${_rl_took_lock:-no}" = yes ]; then
+        { { printf 'day_idx=%s\nbalance=%s\nover=%s\nweek_used_pct=%s\nweek_days=%s\nts=%s\n' \
+            "$day_idx" "${balance//,/.}" "$over" "$week_pct" "${week_days:-7}" "$now"
+          printf 'five_pace_s=%s\nfive_pace_band=%s\nweek_pace_s=%s\nweek_pace_pp=%s\nweek_pace_band=%s\nday_share=%s\nweek_span_s=%s\nweek_end_ts=%s\n' \
+            "$_ex_f5" "$_ex_b5" "$_ex_w7" "$_ex_p7" "$_ex_b7" "${week_share//,/.}" "$week_span" "$(( now + week_rem ))"
+          } > "$HOME/.claude/quota-state.tmp.$$" \
+            && mv -f "$HOME/.claude/quota-state.tmp.$$" "$HOME/.claude/quota-state"; } 2>/dev/null
     fi
 
     week_block="${GRAY}7d"
