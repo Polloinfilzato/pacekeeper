@@ -1044,7 +1044,9 @@ section "quota-state carries the figures the line prints, for a reader that draw
 
 QR="$REPO/pacekeeper-quota"
 h=$(new_home); conf "$h" "$(printf 'PUBLISH_STATE=yes\n')"
-render "$h" "$(payload 90 80)"
+# A declared width, so the layout is the same wherever the suite runs: at 250 columns the seven-day
+# pace sits in brackets on the weekly block, "(+29.6% | +2d 1h)". The patterns below read either shape.
+COLUMNS=250 render "$h" "$(payload 90 80)"
 qs=$(cat "$h/.claude/quota-state" 2>/dev/null)
 equals "X1  the six original keys come first, in their order" \
     "day_idx balance over week_used_pct week_days ts" "$(printf '%s\n' "$qs" | sed -n '1,6p' | cut -d= -f1 | tr '\n' ' ' | sed 's/ $//')"
@@ -1053,13 +1055,14 @@ equals "X1b and the eight printed figures after them" \
     "$(printf '%s\n' "$qs" | sed -n '7,14p' | cut -d= -f1 | tr '\n' ' ' | sed 's/ $//')"
 js=$(PACEKEEPER_STATE="$h/.claude/quota-state" "$QR" --json); rc=$?
 equals "X2  the reader accepts them" "0" "$rc"
-pp=$(printf '%s' "$L2" | sed -n 's/.*7d pace \([+-][0-9.]*\)%.*/\1/p')
+pp=$(printf '%s' "$OUT" | sed -n 's/.*[( ]\([+-][0-9.]*\)% | [+-][0-9].*/\1/p' | head -1)
+[ -n "$pp" ] || bad "X3  the seven-day figure is on the line" "a figure" "$OUT"
 has "X3  week_pace_pp is the printed seven-day figure ($pp)" "\"week_pace_pp\":${pp#+}," "$js"
-sh=$(printf '%s' "$L2" | sed -n 's/.* of \([0-9.]*\)%).*/\1/p')
+sh=$(printf '%s' "$OUT" | sed -n 's/.* of \([0-9.]*\)%).*/\1/p' | head -1)
 has "X4  day_share is the printed share of a day ($sh)" "\"day_share\":$sh," "$js"
 has "X5  a fast five hours is too fast in band too" '"five_pace_band":"R"' "$js"
 f5=$(printf '%s\n' "$qs" | sed -n 's/^five_pace_s=//p')
-p5=$(printf '%s' "$L2" | sed -n 's/.*(+\([0-9]*\)h \([0-9]*\)m).*/\1 \2/p')
+p5=$(printf '%s' "$OUT" | sed -n 's/.*(+\([0-9]*\)h \([0-9]*\)m).*/\1 \2/p' | head -1)
 equals "X6  five_pace_s is the printed (+Hh Mm)" "$(( ${p5% *} * 3600 + ${p5#* } * 60 ))" "$f5"
 printf 'day_idx=2\nbalance=1.0\nover=0\nweek_used_pct=20\nweek_days=7\nts=%s\n' "$(date +%s)" > "$h/old-state"
 js=$(PACEKEEPER_STATE="$h/old-state" "$QR" --json); rc=$?
