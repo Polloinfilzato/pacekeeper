@@ -43,7 +43,7 @@ Or, without cloning — note the **version tag**, not a branch, so what you inst
 that was actually tried rather than whatever was pushed a minute ago:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Polloinfilzato/pacekeeper/v1.4.19/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/Polloinfilzato/pacekeeper/v1.4.20/install.sh | bash
 ```
 
 The questions still work through a pipe: they are read from your terminal, not from standard
@@ -106,7 +106,7 @@ honestly be offered: an update could take any of these numbers away without warn
 The same command, at the newer tag — the installer is the updater:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Polloinfilzato/pacekeeper/v1.4.19/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/Polloinfilzato/pacekeeper/v1.4.20/install.sh | bash
 ```
 
 or, from a clone, `git pull && ./install.sh`. What happens on a machine that already has it:
@@ -566,7 +566,7 @@ So `—pacekeeper—>` writes what it learns to disk, atomically:
 
 | File | What is in it |
 |---|---|
-| `~/.claude/quota-state` | `day_idx`, `balance`, `over`, `week_used_pct`, `week_days`, `ts` |
+| `~/.claude/quota-state` | `day_idx`, `balance`, `over`, `week_used_pct`, `week_days`, `ts`, and the paces and shares exactly as the line prints them (`five_pace_s`, `week_pace_s`, `week_pace_pp`, `day_share`, …: see `pacekeeper-quota --help`) |
 | `~/.claude/rate-limits.json` | the freshest snapshot across all your open sessions |
 | `~/.claude/rate-limits.d/<session>.json` | one file per session, so a conflict stays diagnosable |
 | `~/.claude/context-usage/<session>.json` | context fill per session |
@@ -615,8 +615,12 @@ $ pacekeeper-quota
 day 1/2 · 2% of the week used · still 48.0% today · read 1s ago
 
 $ pacekeeper-quota --json
-{"ok":true,"day":1,"days":2,"used_pct":2,"balance":48.0,"over":false,"age_s":1}
+{"ok":true,"day":1,"days":2,"used_pct":2,"balance":48.0,"over":false,"age_s":1,"five_pace_s":-3600,"five_pace_band":"G","week_pace_s":-41760,"week_pace_pp":-48.3,"week_pace_band":"Y","day_share":50.0,"week_span_s":172800,"week_end_ts":1796762967}
 ```
+
+The fields after `age_s` are the figures the status line itself prints, rounded the way it
+rounds them, so a dashboard that shows them agrees with the line to the digit. Each one is
+`null` when the line has no such figure at that moment. `pacekeeper-quota --help` lists them all.
 
 Exit status is `0` for a trustworthy reading and `2` for none — missing, incomplete or stale. It
 deliberately has **no** exit status for "you have spent too much": what counts as too much is a
