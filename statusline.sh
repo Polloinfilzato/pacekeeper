@@ -1413,6 +1413,21 @@ if [ "$is_subscriber" = true ] && [ "$PK_CAN_WRITE" = yes ]; then
         elif [ -n "$_qo_prev" ] && [ $(( _qo_prev - _wp_int )) -ge 10 ] 2>/dev/null \
              && [ "$_wp_int" -le 15 ] 2>/dev/null; then
             _qo_origin=$_rl_now                            # ripartenza a meta' finestra
+            # WITH NO FIVE-HOUR WINDOW the reading carries the response it came from, and the
+            # counter had restarted BEFORE that response read it low: dated there, not at the
+            # redraw that noticed it, which can come much later (2026-12-14: the switch to
+            # Ultra at 04:28 was first judged at 06:01, and the pace read 1.2 points worse than
+            # it was). Still the stingy end of the interval: the restart is somewhere after the
+            # previous reading and before this response, and this is the later of the two.
+            # Bounded both ways (Codex review 2026-12-14): only a response at most ten minutes
+            # old (`new`), so a transcript that lags or belongs elsewhere can lengthen the
+            # window by minutes at worst; and only after a previous reading with a stamp, so
+            # a record without one can never rewind an origin already known.
+            if [ "$_rl_nowin" = new ] && pk_int "${_rl_resp:-}" && [ "$_rl_resp" -le "$_rl_now" ] \
+               && [ -n "$_qo_pstamp" ] && [ "$_rl_resp" -gt "$_qo_pstamp" ] \
+               && [ "$_rl_resp" -gt "$_qo_base" ] 2>/dev/null; then
+                _qo_origin=$_rl_resp
+            fi
         fi
         # --- AN ANNOUNCED RESTART IS DATED AT ITS INSTANT, AND ONLY IF THE COUNTER CONFIRMS IT ---
         # RESET_AT_RENEWAL is a forecast written by a person; the counter is the server. The
@@ -1691,6 +1706,62 @@ if [ -n "$week_pct" ]; then
         fi
     fi
 
+    # --- THE FRACTION OF A POINT, ON A PLAN WITH NO FIVE-HOUR WINDOW ---
+    # The weekly figure arrives in whole points. On Max 5x a point went by about twice an hour
+    # of steady work; on Ultra a point is twice the work (measured 2026-12-14: $26 of API-priced
+    # tokens per point against $13, 94 points against 5), so it moves half as often, and right
+    # before a step the line believes you almost a point behind where you are - over an hour of
+    # the week. Ema, 2026-12-14: an estimated fraction, marked as one (the "~").
+    # HOW: the readings log of this machine says when each whole point FIRST appeared in this
+    # window. The pace of the recent steps (all the points gained in the six hours before the
+    # current one, at least two of them) says how long a point takes; the time since the
+    # current point appeared, over that, is the fraction - capped at 0.9, because a point that
+    # has not stepped yet is not the next one.  And none once the next step is more than half a step
+    # overdue: the pace has changed (a night, a pause), and the recent one says nothing. No estimate at all when the log is behind or
+    # ahead of this reading, when there are too few steps, or when the figure already carries
+    # a fraction of its own. ONLY without a five-hour block: on Max the line stays the 1.4.20
+    # one, figure for figure.
+    # It errs the stingy way by construction: it can only ADD to the measured figure.
+    week_pct_meas=$week_pct; week_est=""
+    if [ -z "$five_pct" ] && [ -z "$five_reset" ] && [ "$has_wreset" = true ] \
+       && [ -f "$HOME/.claude/quota-readings.log" ]; then
+        case "$week_pct" in
+            *.*[1-9]*) ;;
+            *)
+                _we_iso=$(pk_date "$week_reset" '+%Y-%m-%dT%H:%M%z')
+                week_est=$(tail -n 400 "$HOME/.claude/quota-readings.log" 2>/dev/null | LC_ALL=C awk \
+                    -v key="week_resets=$_we_iso" -v now="$now" -v org="$(( week_reset - week_span ))" -v n="${week_pct%%.*}" '
+                    function ep(s,   y, mo, d, yy, era, yoe, mp, doy, doe, off) {
+                        y = substr(s, 1, 4) + 0; mo = substr(s, 6, 2) + 0; d = substr(s, 9, 2) + 0
+                        yy = y - (mo <= 2 ? 1 : 0); era = int(yy / 400); yoe = yy - era * 400
+                        mp = (mo > 2 ? mo - 3 : mo + 9); doy = int((153 * mp + 2) / 5) + d - 1
+                        doe = yoe * 365 + int(yoe / 4) - int(yoe / 100) + doy
+                        off = (substr(s, 21, 2) * 3600 + substr(s, 23, 2) * 60) * (substr(s, 20, 1) == "-" ? -1 : 1)
+                        return (era * 146097 + doe - 719468) * 86400 + substr(s, 12, 2) * 3600 + substr(s, 15, 2) * 60 + substr(s, 18, 2) - off
+                    }
+                    index($0, key) {
+                        if (!match($0, / week=[0-9]+%/)) next
+                        v = substr($0, RSTART + 6, RLENGTH - 7) + 0; t = ep($1)
+                        if (t < org || t > now) next
+                        if (!seen || v > maxv) { ft[v] = t; maxv = v; seen = 1 }
+                    }
+                    END {
+                        if (seen && maxv > n) exit            # the log is ahead: this reading is the old one
+                        tn = ((n in ft) ? ft[n] : now)
+                        best = ""
+                        for (v in ft) if (v + 0 < n && ft[v] >= tn - 21600 && (best == "" || ft[v] < ft[best])) best = v
+                        if (best == "" || n - best < 2) exit
+                        step = (tn - ft[best]) / (n - best); if (step <= 0) exit
+                        if (now - tn > 1.5 * step) exit         # the pace stopped: idle, or slower
+                        f = (now - tn) / step; if (f > 0.9) f = 0.9
+                        if (f < 0.05) exit
+                        printf "%.1f", n + f
+                    }')
+                ;;
+        esac
+    fi
+    [ -n "$week_est" ] && week_pct=$week_est
+
     # --- A RESTART ANNOUNCED IN ADVANCE ---
     # `RESET_AT_RENEWAL=2026-10-15` in subscription.conf says: at the renewal of that day the
     # weekly counter goes back to zero while `seven_day_resets_at` stays where it is. A plan
@@ -1934,14 +2005,51 @@ EOF
        && [ "${_rl_write:-no}" = yes ] && [ "${_rl_fresh:-no}" = yes ] \
        && [ "${_rl_took_lock:-no}" = yes ]; then
         { { printf 'day_idx=%s\nbalance=%s\nover=%s\nweek_used_pct=%s\nweek_days=%s\nts=%s\n' \
-            "$day_idx" "${balance//,/.}" "$over" "$week_pct" "${week_days:-7}" "$now"
+            "$day_idx" "${balance//,/.}" "$over" "$week_pct_meas" "${week_days:-7}" "$now"
           printf 'five_pace_s=%s\nfive_pace_band=%s\nweek_pace_s=%s\nweek_pace_pp=%s\nweek_pace_band=%s\nday_share=%s\nweek_span_s=%s\nweek_end_ts=%s\n' \
             "$_ex_f5" "$_ex_b5" "$_ex_w7" "$_ex_p7" "$_ex_b7" "${week_share//,/.}" "$week_span" "$(( now + week_rem ))"
+          # The estimated figure the line computed with (see "THE FRACTION OF A POINT"), only
+          # when there is one: `week_used_pct` stays the measured whole point it always was.
+          if [ -n "$week_est" ]; then printf 'week_used_est=%s\n' "$week_est"; fi
           } > "$HOME/.claude/quota-state.tmp.$$" \
             && mv -f "$HOME/.claude/quota-state.tmp.$$" "$HOME/.claude/quota-state"; } 2>/dev/null
     fi
 
+    # --- THE WEEKLY BAR, ON A PLAN WITH NO FIVE-HOUR WINDOW ---
+    # Ema, 2026-12-14: on Max 5x the five-hour block was the thing read at a glance; on Ultra
+    # there is only the week, and he wants to SEE it - a bar, and a vertical mark where a
+    # constant pace would be now (the Deckard agents page draws the same thing with a triangle;
+    # he chose the full bar, like the context bar on line one, with a mark instead).
+    # Twenty cells of 5%, filled in eighths; the mark replaces the cell that holds the straight
+    # line's position (the share of the real window elapsed, the same yardstick as the pace
+    # bracket). The fill is orange when the week is more than a point ahead of that line,
+    # green otherwise. Only without a five-hour block: on Max nothing changes.
+    week_bar=""
+    if [ -z "$five_pct" ] && [ -z "$five_reset" ] && [ "$has_wreset" = true ] && [ -n "${week_pct:-}" ]; then
+        week_bar=$(LC_ALL=C awk -v p="$week_pct" -v left="$week_rem" -v win="${week_span:-604800}" \
+            -v cg="$GIT_GREEN" -v co="$GIT_ORANGE" -v cm=$'\033[1;97m' -v ce="$GRAY" 'BEGIN{
+            n = 20; if (win < 3600) win = 604800; if (left > win) left = win; if (left < 0) left = 0
+            should = 100 * (win - left) / win
+            cf = (p - should > 1 ? co : cg)
+            m = int(should / 5); if (m > n - 1) m = n - 1; if (m < 0) m = 0
+            e = int(p / 100 * n * 8 + 0.5); if (e < 0) e = 0; if (e > n * 8) e = n * 8
+            split("▏ ▎ ▍ ▌ ▋ ▊ ▉", part, " ")
+            s = ""; cur = ""
+            for (i = 0; i < n; i++) {
+                if (i == m) { k = cm; g = "│" }
+                else {
+                    c = e - i * 8
+                    if (c >= 8) { k = cf; g = "█" } else if (c > 0) { k = cf; g = part[c] } else { k = ce; g = "░" }
+                }
+                if (k != cur) { s = s k; cur = k }
+                s = s g
+            }
+            printf "%s", s
+        }')
+    fi
+
     week_block="${GRAY}7d"
+    [ -n "$week_bar" ] && week_block="${week_block} ${week_bar}${GRAY}"
     if [ "$has_wreset" = true ]; then
         # The "/G" says how many days the 100% in hand really has to last: 7 normally, fewer
         # after a mid-window restart of the counter.
@@ -1962,7 +2070,7 @@ EOF
             week_block="${week_block} ${CYAN}${_didx}/7${GRAY}"
         fi
     fi
-    week_block="${week_block} ${wc_}${T_LEFT} ${week_left}%${GRAY}"
+    week_block="${week_block} ${wc_}${T_LEFT} ${week_est:+~}${week_left}%${GRAY}"
     if [ "$has_wreset" = true ]; then
         # "resets", not "renews": on this line it lives next to the BILLING countdown, and
         # two similar words for two different clocks is exactly how one gets mistaken for the
@@ -1989,6 +2097,9 @@ EOF
             week_block="${week_block} ${GIT_GREEN}(${T_STILL} ${balance}% ${T_OF} ${week_share}%)${GRAY}"
         fi
     fi
+    # The estimate lives in the week block only: everything after it (the readings log above
+    # all) records what the server said.
+    week_pct=$week_pct_meas
 fi
 
 # --- The bmad-loop run block ---
@@ -2866,6 +2977,23 @@ _cols=$(pk_cols)
 if [ -n "${week_block_noshare:-}" ] && [ "$_cols" -gt 0 ] 2>/dev/null \
    && [ "$(pk_visible "${_indent}${week_block}")" -gt "$_cols" ] 2>/dev/null; then
     week_block="$week_block_noshare"
+fi
+
+# --- WITH THE WEEKLY BAR, THE PACE BRACKET IS KEPT ON THE BLOCK BEFORE THE BAR IS ---
+# The bar (no five-hour window only) costs twenty-one columns that repeat, as a picture, what
+# the figures already say. So on a narrow terminal the order of what goes is: the daily share,
+# then the bar, and only then is the pace bracket sent to a block of its own. Decided before
+# the two rules above and below, which then find nothing more to do. Max never gets here.
+if [ -n "${week_bar:-}" ] && [ -n "$week_block" ] && [ "$_cols" -gt 0 ] 2>/dev/null; then
+    _wb_bare=${week_block_noshare/" ${week_bar}${GRAY}"/}
+    _wb_pick=""
+    for _wb_c in "$week_block" "$week_block_noshare" "$_wb_bare"; do
+        if [ "$(pk_visible "${_indent}${_wb_c}${week_pace_paren:+ $week_pace_paren}")" -le "$_cols" ] 2>/dev/null; then
+            _wb_pick=$_wb_c; break
+        fi
+    done
+    week_block=${_wb_pick:-$_wb_bare}
+    week_block_noshare=$_wb_bare
 fi
 
 # --- THE SEVEN-DAY PACE GOES IN BRACKETS, LIKE THE FIVE-HOUR ONE, WHENEVER IT FITS ---

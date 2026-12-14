@@ -1703,8 +1703,8 @@ grep -q '"resp_ts":[0-9]' "$h/.claude/rate-limits.json" 2>/dev/null && ok \
 grep -q '^week_used_pct=0$' "$h/.claude/quota-state" 2>/dev/null && ok \
     || bad "UL1  and quota-state carries it" "week_used_pct=0" "$(cat "$h/.claude/quota-state" 2>/dev/null)"
 o=$(origin_of "$h")
-[ "$o" -ge $((NOW - 5)) ] 2>/dev/null && ok \
-    || bad "UL1  and the drop 93 -> 0 is a restart: the week starts now" "origin >= $((NOW - 5))" "$o"
+[ "$o" -ge $((NOW - 60)) ] 2>/dev/null && ok \
+    || bad "UL1  and the drop 93 -> 0 is a restart: the week starts at that response" "origin >= $((NOW - 60))" "$o"
 quiet "UL1"
 # UL2: a second session whose last response came BEFORE the restart (five minutes ago, 93%)
 # does not hand the file back, nor make the next 0% read as a second restart.
@@ -1809,7 +1809,7 @@ printf '{"origin_ts":%s,"week_reset":%s,"seen_pct":"93","stamp":%s}\n' \
 trB="$h/b.jsonl"; transcript_dated 20 "$trB"
 render_at 200 "$h" "$(ultra_payload "$trB" 0)"
 o=$(origin_of "$h")
-[ "$o" -ge $((NOW - 5)) ] 2>/dev/null && ok || bad "UL9  publication off: the restart is still seen" "origin >= $((NOW - 5))" "$o"
+[ "$o" -ge $((NOW - 60)) ] 2>/dev/null && ok || bad "UL9  publication off: the restart is still seen" "origin >= $((NOW - 60))" "$o"
 trA="$h/a.jsonl"; transcript_dated 300 "$trA"
 render_at 200 "$h" "$(ultra_payload "$trA" 93)"
 grep -q '"seen_pct":"0"' "$h/.claude/quota-origin" && ok \
@@ -1904,6 +1904,144 @@ render_at 200 "$h" "$(ultra_payload "$tr" 8)"
 grep -q '"seven_day_used_pct":"81"' "$h/.claude/rate-limits.json" 2>/dev/null && ok \
     || bad "UL14b a restart-shaped drop older than quota-origin's response is not published" "81 in rate-limits.json" "$(cat "$h/.claude/rate-limits.json" 2>/dev/null)"
 quiet "UL14b"
+
+# ============================================================ THE WEEKLY BAR (no five-hour window)
+# Ema, 2026-12-14: on Ultra there is only the week, and he wants to see it - a bar of twenty
+# cells with a vertical mark where a constant pace would be now. Max (a five-hour block) keeps
+# the 1.4.20 line, figure for figure.
+section "The weekly bar and the estimated fraction (no five-hour window)"
+wb_home() {   # $1 origin age in seconds (the window span is origin age + 302400)
+    local h; h=$(new_home)
+    conf "$h" "PUBLISH_STATE=yes"
+    printf '{"oauthAccount":{"organizationRateLimitTier":"default_claude_max_20x","planDisplayName":"Ultra"}}\n' > "$h/.claude.json"
+    printf '{"origin_ts":%s,"week_reset":%s,"seen_pct":"%s","stamp":%s}\n' \
+        $((NOW - $1)) $((NOW + 302400)) "${2:-20}" $((NOW - 60)) > "$h/.claude/quota-origin"
+    printf '%s' "$h"
+}
+wb_raw() {    # the raw line, colours kept: $1 home, $2 payload, $3 columns
+    printf '%s' "$2" > "$1/in.json"
+    HOME="$1" TMPDIR="$1/tmp/" CC_STATUSLINE_LANG=en COLUMNS="$3" bash "$SL" < "$1/in.json" 2>/dev/null
+}
+# WB1: half the week gone (origin 3.5 days ago), 20% used: four full cells, the mark on cell 11.
+h=$(wb_home 302400); tr="$h/t.jsonl"; transcript_dated 30 "$tr"
+render_at 200 "$h" "$(ultra_payload "$tr" 20)"
+has "WB1 the bar: four cells of 20%, the mark at half the week" "7d ████░░░░░░│░░░░░░░░░ d4/7" "$L2"
+quiet "WB1"
+# WB2: the same week on Max (a five-hour block): no bar at all.
+h=$(wb_home 302400); printf '{"organizationRateLimitTier":"default_claude_max_5x"}\n' > "$h/.claude.json"
+render_at 200 "$h" "$(payload 10 20 $((NOW + 7000)) $((NOW + 302400)))"
+hasnt "WB2 with a five-hour block there is no bar" "░" "$L2"
+hasnt "WB2b nor a bar cell"                         "█" "$L2"
+# WB3: the colour of the fill follows the pace: green under it, orange more than a point over.
+h=$(wb_home 302400); tr="$h/t.jsonl"; transcript_dated 30 "$tr"
+raw=$(wb_raw "$h" "$(ultra_payload "$tr" 30)" 200)
+has "WB3 under the pace: green fill" $'\033[38;2;0;200;0m██████' "$raw"
+h=$(wb_home 302400 60); tr="$h/t.jsonl"; transcript_dated 30 "$tr"
+raw=$(wb_raw "$h" "$(ultra_payload "$tr" 70)" 200)
+has "WB3b over the pace: orange fill" $'\033[38;2;255;165;0m██████████' "$raw"
+# WB4: eighths. 21% is 33.6 eighths: four cells and a partial of two eighths.
+h=$(wb_home 302400); tr="$h/t.jsonl"; transcript_dated 30 "$tr"
+render_at 200 "$h" "$(ultra_payload "$tr" 21.2)"
+has "WB4 a partial cell in eighths" "7d ████▎░░░░░│" "$L2"
+# WB5: a narrow terminal loses the share, then the bar, and keeps the pace bracket.
+h=$(wb_home 302400); tr="$h/t.jsonl"; transcript_dated 30 "$tr"
+render_at 90 "$h" "$(ultra_payload "$tr" 20)"
+hasnt "WB5 at 90 columns the bar goes"            "░" "$L2"
+has   "WB5b and the pace bracket stays on the block" "(today still" "$L2"
+matches "WB5c with the pace on the same line" '\(\-[0-9,.]+% \| \-' "$L2"
+h=$(wb_home 302400); tr="$h/t.jsonl"; transcript_dated 30 "$tr"
+render_at 130 "$h" "$(ultra_payload "$tr" 20)"
+has     "WB5d at 130 columns the bar stays"       "░" "$L2"
+matches "WB5e next to the pace bracket" '\(\-[0-9,.]+% \| \-' "$L2"
+
+# --- THE ESTIMATED FRACTION OF A POINT ---
+wb_log() {    # $1 home, then pairs "age:percent"
+    local h=$1 key a p; shift
+    key=$(date -r $((NOW + 302400)) '+%Y-%m-%dT%H:%M%z')
+    for e in "$@"; do a=${e%%:*}; p=${e#*:}
+        printf '%s host=t plan=Ultra week=%s%% week_resets=%s five=-%% five_resets=- session=s\n' \
+            "$(date -r $(( $(date +%s) - a )) '+%Y-%m-%dT%H:%M:%S%z')" "$p" "$key" >> "$h/.claude/quota-readings.log"
+    done
+}
+# FE1: a point every 30 minutes, the current one 28 minutes old: 0.94 of a point, capped at 0.9.
+h=$(wb_home 302400 7); tr="$h/t.jsonl"; transcript_dated 30 "$tr"
+wb_log "$h" 5300:5 3500:6 1700:7
+render_at 200 "$h" "$(ultra_payload "$tr" 7)"
+has "FE1 an estimated figure, marked" "left ~92%" "$L2"
+grep -q '^week_used_pct=7$' "$h/.claude/quota-state" 2>/dev/null && ok \
+    || bad "FE1b quota-state keeps the measured point" "week_used_pct=7" "$(cat "$h/.claude/quota-state" 2>/dev/null)"
+grep -q '^week_used_est=7.9$' "$h/.claude/quota-state" 2>/dev/null && ok \
+    || bad "FE1c and carries the estimate beside it" "week_used_est=7.9" "$(cat "$h/.claude/quota-state" 2>/dev/null)"
+grep -q 'week=7%' "$h/.claude/quota-readings.log" && ! grep -q 'week=7\.' "$h/.claude/quota-readings.log" && ok \
+    || bad "FE1d the readings log records the server figure, never the estimate" "week=7%" "$(tail -2 "$h/.claude/quota-readings.log")"
+quiet "FE1"
+# FE2: a point every hour, the current one 18 minutes old: 0.3 of a point.
+h=$(wb_home 302400 7); tr="$h/t.jsonl"; transcript_dated 30 "$tr"
+wb_log "$h" 8280:5 4680:6 1080:7
+render_at 200 "$h" "$(ultra_payload "$tr" 7)"
+has "FE2 three tenths of a point after three tenths of the step" "left ~93%" "$L2"
+grep -q '^week_used_est=7.3$' "$h/.claude/quota-state" 2>/dev/null && ok \
+    || bad "FE2b the fraction is the share of the step elapsed" "week_used_est=7.3" "$(cat "$h/.claude/quota-state" 2>/dev/null)"
+# FE3: one step only - no pace to read, no estimate.
+h=$(wb_home 302400 7); tr="$h/t.jsonl"; transcript_dated 30 "$tr"
+wb_log "$h" 3600:6 1800:7
+render_at 200 "$h" "$(ultra_payload "$tr" 7)"
+hasnt "FE3 one step is no pace: no estimate" "~" "$L2"
+# FE4: the log is ahead of this reading (an older session redrawing): no estimate.
+h=$(wb_home 302400 7); tr="$h/t.jsonl"; transcript_dated 30 "$tr"
+wb_log "$h" 7200:5 5400:6 3600:7 600:8
+render_at 200 "$h" "$(ultra_payload "$tr" 7)"
+hasnt "FE4 a log ahead of the reading: no estimate" "~" "$L2"
+# FE5: the current point is seven hours old, the steps before it 2h apart: the pace stopped.
+h=$(wb_home 302400 7); tr="$h/t.jsonl"; transcript_dated 30 "$tr"
+wb_log "$h" 40000:5 30000:6 25000:7
+render_at 200 "$h" "$(ultra_payload "$tr" 7)"
+hasnt "FE5 a step long overdue: no estimate" "~" "$L2"
+# FE7: a point every 30 minutes, the current one 90 minutes old (a pause): no estimate.
+h=$(wb_home 302400 7); tr="$h/t.jsonl"; transcript_dated 30 "$tr"
+wb_log "$h" 9000:5 7200:6 5400:7
+render_at 200 "$h" "$(ultra_payload "$tr" 7)"
+hasnt "FE7 after a pause of three steps: no estimate" "~" "$L2"
+# FE6: on Max, the same log changes nothing.
+h=$(wb_home 302400 7); printf '{"organizationRateLimitTier":"default_claude_max_5x"}\n' > "$h/.claude.json"
+wb_log "$h" 7200:5 5400:6 3600:7
+render_at 200 "$h" "$(payload 10 7 $((NOW + 7000)) $((NOW + 302400)))"
+hasnt "FE6 with a five-hour block there is no estimate" "~" "$L2"
+
+# --- A RESTART WITH NO FIVE-HOUR WINDOW IS DATED AT ITS RESPONSE ---
+# OR1: the counter read 81% an hour ago; a response five minutes old reads 2%: the restart
+# is dated at the response, not at this redraw.
+h=$(new_home); conf "$h" "PUBLISH_STATE=yes"
+printf '{"oauthAccount":{"organizationRateLimitTier":"default_claude_max_20x","planDisplayName":"Ultra"}}\n' > "$h/.claude.json"
+printf '{"origin_ts":%s,"week_reset":%s,"seen_pct":"81","stamp":%s}\n' \
+    $((NOW + 302400 - 604800)) $((NOW + 302400)) "$(ep_ago 3600)" > "$h/.claude/quota-origin"
+tr="$h/t.jsonl"; transcript_dated 300 "$tr"
+render_at 200 "$h" "$(ultra_payload "$tr" 2)"
+o=$(origin_of "$h"); r=$(ep_ago 300)
+[ $(( o - r )) -ge -2 ] && [ $(( o - r )) -le 2 ] && ok \
+    || bad "OR1 a restart is dated at the response that read it" "origin ~$r" "$o"
+quiet "OR1"
+# OR2: the same, but the previous record carries no stamp: the restart is dated at the redraw.
+h=$(new_home); conf "$h" "PUBLISH_STATE=yes"
+printf '{"oauthAccount":{"organizationRateLimitTier":"default_claude_max_20x","planDisplayName":"Ultra"}}\n' > "$h/.claude.json"
+printf '{"origin_ts":%s,"week_reset":%s,"seen_pct":"81"}\n' \
+    $((NOW + 302400 - 604800)) $((NOW + 302400)) > "$h/.claude/quota-origin"
+tr="$h/t.jsonl"; transcript_dated 300 "$tr"
+render_at 200 "$h" "$(ultra_payload "$tr" 2)"
+o=$(origin_of "$h")
+[ "$o" -ge $(( $(ep_ago 0) - 5 )) ] && ok \
+    || bad "OR2 with no stamp to bound it, the restart is dated at the redraw" "origin ~now" "$o"
+# OR3: a response twenty minutes old is not trusted to date it: the redraw does.
+h=$(new_home); conf "$h" "PUBLISH_STATE=yes"
+printf '{"oauthAccount":{"organizationRateLimitTier":"default_claude_max_20x","planDisplayName":"Ultra"}}\n' > "$h/.claude.json"
+printf '{"origin_ts":%s,"week_reset":%s,"seen_pct":"81","stamp":%s}\n' \
+    $((NOW + 302400 - 604800)) $((NOW + 302400)) "$(ep_ago 3600)" > "$h/.claude/quota-origin"
+tr="$h/t.jsonl"; transcript_dated 1200 "$tr"
+render_at 200 "$h" "$(ultra_payload "$tr" 2)"
+o=$(origin_of "$h")
+r=$(ep_ago 1200)
+[ $(( o - r )) -gt 5 ] || [ $(( r - o )) -gt 5 ] && ok \
+    || bad "OR3 a response over ten minutes old does not date the restart" "origin not at $r" "$o"
 # UL12: an announced restart (RESET_AT_RENEWAL) is confirmed by a no-block reading only from a
 # response given AFTER the instant (round 2) - and still is, from one given after it.
 for spec in "UL12|500|no" "UL12b|20|yes"; do
