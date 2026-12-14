@@ -1598,6 +1598,37 @@ if [ -n "$five_reset" ] && [ "$five_reset" != "null" ] \
     fi
 fi
 
+# --- AND WITH NO FIVE-HOUR WINDOW, THE WEEKLY READING IS SHARED THE SAME WAY ---
+# Ema, 2026-12-14: «su alcune sessioni di ste ci sono delle versioni di pacekeeper vecchie».
+# They were the same script; what was old was the PAYLOAD. Two sessions idle since the day
+# before kept being handed their last reading (58% and 81%) while the account stood at 9%,
+# and the block above, keyed on the five-hour deadline, never ran for them: on Ultra there
+# is no such deadline. The ordering cannot be "highest wins" here either - a weekly counter
+# can restart at an unchanged deadline (the switch to Ultra did, 95 -> 0) - so it is the
+# one the publication already uses: the reading from the NEWER MODEL RESPONSE wins. The
+# shared file carries `resp_ts` on every no-window reading; this session's response is the
+# one read above (`_rl_resp`, with milliseconds). Same weekly deadline only: a reading of
+# another week is not ours to learn from. Only the drawing changes: the restart detection,
+# the publication and quota-origin above have already judged this session's own reading.
+if [ -z "$five_reset" ] && [ -n "${week_pct:-}" ] && [ -n "${week_reset:-}" ] \
+   && [ -f "$HOME/.claude/rate-limits.json" ]; then
+    _sw_line=""
+    read -r _sw_line < "$HOME/.claude/rate-limits.json" 2>/dev/null || _sw_line=""
+    case "$_sw_line" in
+        *'"five_hour_resets_at":""'*'"resp_ts":'*)
+            _sw_p=${_sw_line#*\"seven_day_used_pct\":\"}; _sw_p=${_sw_p%%\"*}
+            _sw_r=${_sw_line#*\"seven_day_resets_at\":\"}; _sw_r=${_sw_r%%\"*}
+            _sw_t=${_sw_line#*\"resp_ts\":}; _sw_t=${_sw_t%%[,\}]*}
+            _sw_own=""
+            pk_int "${_rl_resp:-}" && _sw_own=$(( _rl_resp * 1000 + 10#${_rl_rms:-000} ))
+            if pk_pct "$_sw_p" && pk_int "$_sw_t" && [ "$_sw_r" = "$week_reset" ] \
+               && { [ -z "$_sw_own" ] || [ "$_sw_t" -gt "$_sw_own" ]; } 2>/dev/null; then
+                week_pct=$_sw_p
+            fi
+            ;;
+    esac
+fi
+
 # The 5-hour block
 # THE COUNTDOWN DOES NOT DEPEND ON THE PERCENTAGE, and that is the whole point of the
 # shape of this block. The two facts arrive in the same payload but they fail apart: a

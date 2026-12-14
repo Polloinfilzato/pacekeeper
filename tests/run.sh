@@ -2027,6 +2027,28 @@ o=$(origin_of "$h"); r=$(ep_ago 300)
 [ $(( o - r )) -ge -2 ] && [ $(( o - r )) -le 2 ] && ok \
     || bad "OR1 a restart is dated at the response that read it" "origin ~$r" "$o"
 quiet "OR1"
+# SH1: an idle session (last response 20 hours ago, 58%) and a shared reading from a response
+# a minute old (9%, same weekly deadline): the idle session draws 9%.
+h=$(wb_home 302400 9); tr="$h/t.jsonl"; transcript_dated 72000 "$tr"
+printf '{"stamp":%s,"five_hour_used_pct":"","seven_day_used_pct":"9","five_hour_resets_at":"","seven_day_resets_at":"%s","session_id":"live","resp_ts":%s000}\n' \
+    "$(ep_ago 60)" $((NOW + 302400)) "$(ep_ago 60)" > "$h/.claude/rate-limits.json"
+render_at 200 "$h" "$(ultra_payload "$tr" 58)"
+has "SH1 an idle session draws the newer shared weekly reading" "left 91%" "$L2"
+grep -q '"seven_day_used_pct":"9"' "$h/.claude/rate-limits.json" && ok \
+    || bad "SH1b and does not overwrite it" "9 in rate-limits.json" "$(cat "$h/.claude/rate-limits.json")"
+quiet "SH1"
+# SH2: the shared reading is OLDER than this session's response: this session's own figure.
+h=$(wb_home 302400 9); tr="$h/t.jsonl"; transcript_dated 30 "$tr"
+printf '{"stamp":%s,"five_hour_used_pct":"","seven_day_used_pct":"9","five_hour_resets_at":"","seven_day_resets_at":"%s","session_id":"old","resp_ts":%s000}\n' \
+    "$(ep_ago 600)" $((NOW + 302400)) "$(ep_ago 600)" > "$h/.claude/rate-limits.json"
+render_at 200 "$h" "$(ultra_payload "$tr" 12)"
+has "SH2 a fresher own response keeps its own figure" "left 88%" "$L2"
+# SH3: a shared reading of ANOTHER week is not adopted.
+h=$(wb_home 302400 9); tr="$h/t.jsonl"; transcript_dated 72000 "$tr"
+printf '{"stamp":%s,"five_hour_used_pct":"","seven_day_used_pct":"9","five_hour_resets_at":"","seven_day_resets_at":"%s","session_id":"live","resp_ts":%s000}\n' \
+    "$(ep_ago 60)" $((NOW + 302400 + 604800)) "$(ep_ago 60)" > "$h/.claude/rate-limits.json"
+render_at 200 "$h" "$(ultra_payload "$tr" 58)"
+has "SH3 another week's reading is not adopted" "left 42%" "$L2"
 # OR2: the same, but the previous record carries no stamp: the restart is dated at the redraw.
 h=$(new_home); conf "$h" "PUBLISH_STATE=yes"
 printf '{"oauthAccount":{"organizationRateLimitTier":"default_claude_max_20x","planDisplayName":"Ultra"}}\n' > "$h/.claude.json"

@@ -43,7 +43,7 @@ Or, without cloning — note the **version tag**, not a branch, so what you inst
 that was actually tried rather than whatever was pushed a minute ago:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Polloinfilzato/pacekeeper/v1.4.24/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/Polloinfilzato/pacekeeper/v1.4.25/install.sh | bash
 ```
 
 The questions still work through a pipe: they are read from your terminal, not from standard
@@ -106,7 +106,7 @@ honestly be offered: an update could take any of these numbers away without warn
 The same command, at the newer tag — the installer is the updater:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Polloinfilzato/pacekeeper/v1.4.24/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/Polloinfilzato/pacekeeper/v1.4.25/install.sh | bash
 ```
 
 or, from a clone, `git pull && ./install.sh`. What happens on a machine that already has it:
@@ -463,6 +463,10 @@ the `~` saying so. It never estimates after a pause (the next step overdue by ha
 the estimate stays on the line: `week_used_pct` in `quota-state` and every published reading
 carry the whole point the server sent. A plan with a five-hour window draws exactly what it
 drew before.
+
+And with no five-hour window the weekly reading is shared between sessions: a session idle
+since yesterday is still handed yesterday's figure by Claude Code, so it draws the shared one
+whenever that comes from a newer model response for the same week.
 
 ### One five-hour reading, shared by every session
 
