@@ -160,7 +160,7 @@ PY
         "[ \"\$_rl_o7r\" = \"\$week_reset\" ] \\"
 
     prove_one "a reading with no five-hour window moves the week again" statusline.sh \
-        "       && [ \"\$five_reset\" -gt \"\$_rl_now\" ] 2>/dev/null \\
+        "       && { [ \"\$five_reset\" -gt \"\$_rl_now\" ] 2>/dev/null || { [ \"\$_rl_nowin\" != no ] && [ \"\$_qo_rok\" = yes ]; }; } \\
        && [ -n \"\$week_reset\" ]" \
         "       && [ -n \"\$week_reset\" ]"
 
@@ -1481,11 +1481,23 @@ done
 # dating be fooled again: a reading with no live five-hour window and a transcript whose last
 # dated entry is 30 s old must still not lower the shared figure, write quota-state from it or
 # move the origin - with publication on (Y1) and off (Y2, judged against `seen_pct`).
+# Since 2026-12-14 a MODEL RESPONSE 30 s old with no five-hour block is a live reading (Ultra,
+# a plan without the window): a restart-shaped drop from it is believed (UL1). What still dates
+# nothing is a LOCAL entry after an old response, which is the case these two now build.
+# A dated LOCAL entry (a slash command, a `!` line) 30 s old after a response 19 hours old.
+transcript_local() {
+    py "import datetime,json
+n=datetime.datetime.now(datetime.timezone.utc)
+f=lambda s:(n-datetime.timedelta(seconds=s)).strftime('%Y-%m-%dT%H:%M:%S.000Z')
+print(json.dumps({'type':'assistant','timestamp':f(68400),'message':{'model':'claude-opus-5-5'}}))
+print(json.dumps({'type':'user','timestamp':f($1),'message':{'content':'<local-command-stdout>ok</local-command-stdout>'}}))
+print(json.dumps({'type':'cost-state','totalDuration':1}))" > "$2"
+}
 for spec in "Y1|yes" "Y2|no"; do
     id=${spec%%|*}; pubon=${spec#*|}
     h=$(new_home)
     conf "$h" "PUBLISH_STATE=$pubon"
-    tr="$h/t.jsonl"; transcript_dated 30 "$tr"
+    tr="$h/t.jsonl"; transcript_local 30 "$tr"
     if [ "$pubon" = yes ]; then
         printf '{"stamp":%s,"five_hour_used_pct":"","seven_day_used_pct":"22","five_hour_resets_at":"","seven_day_resets_at":"%s","session_id":"live"}\n' \
             $((NOW - 60)) $((NOW + 302400)) > "$h/.claude/rate-limits.json"
@@ -1495,7 +1507,7 @@ for spec in "Y1|yes" "Y2|no"; do
     origin_before=$(sed -E 's/.*"origin_ts":([0-9]+).*/\1/' "$h/.claude/quota-origin")
     P=$(printf '{"workspace":{"current_dir":"/tmp"},"model":{"display_name":"Opus 5"},"transcript_path":"%s","rate_limits":{"seven_day":{"used_percentage":7,"resets_at":%s}}}' "$tr" $((NOW + 302400)))
     render_at 200 "$h" "$P"
-    equals "$id  a stale 7% with a fresh transcript does not move the week" "$origin_before" \
+    equals "$id  a stale 7% behind a fresh LOCAL entry does not move the week" "$origin_before" \
         "$(sed -E 's/.*"origin_ts":([0-9]+).*/\1/' "$h/.claude/quota-origin")"
     if [ "$pubon" = yes ]; then
         grep -q '"seven_day_used_pct":"22"' "$h/.claude/rate-limits.json" 2>/dev/null && ok \
@@ -1551,6 +1563,197 @@ grep -q '"seven_day_used_pct":"20"' "$h/.claude/rate-limits.json" 2>/dev/null &&
 render_at 200 "$h" "$(payload 10 21 $((NOW + 7200)) $((NOW + 302400)))"
 has   "Y5  and the next live reading still judges the announcement" "d2/5" "$L2"
 quiet "Y5"
+
+# ULTRA: A PLAN WITH NO FIVE-HOUR WINDOW AT ALL (2026-12-14, see the ULTRA comment in
+# statusline.sh). Readings with no five-hour block are ordered by the model response that
+# produced them (`resp_ts`); a reading WITH a block - live or past - keeps the 1.4.20 path.
+ultra_payload() {   # $1 transcript, $2 weekly percentage
+    printf '{"workspace":{"current_dir":"/tmp"},"model":{"display_name":"Opus 5"},"transcript_path":"%s","rate_limits":{"seven_day":{"used_percentage":%s,"resets_at":%s}}}' "$1" "$2" $((NOW + 302400))
+}
+iso_ago() { py "import datetime;print((datetime.datetime.now(datetime.timezone.utc)-datetime.timedelta(seconds=$1)).strftime('%Y-%m-%dT%H:%M:%S.000Z'))"; }
+ep_ago()  { printf '%s' $(( $(date +%s) - $1 )); }
+origin_of() { sed -E 's/.*"origin_ts":([0-9]+).*/\1/' "$1/.claude/quota-origin"; }
+# UL1: the measured switch. The shared file still holds the Max 5x reading (93%, a five-hour
+# deadline hours away, written ten minutes ago); the first Ultra response reads 0%.
+h=$(new_home)
+conf "$h" "PUBLISH_STATE=yes"
+printf '{"stamp":%s,"five_hour_used_pct":"9","seven_day_used_pct":"93","five_hour_resets_at":"%s","seven_day_resets_at":"%s","session_id":"max"}\n' \
+    $((NOW - 600)) $((NOW + 16000)) $((NOW + 302400)) > "$h/.claude/rate-limits.json"
+printf '{"origin_ts":%s,"week_reset":%s,"seen_pct":"93","stamp":%s}\n' \
+    $((NOW + 302400 - 604800)) $((NOW + 302400)) $((NOW - 600)) > "$h/.claude/quota-origin"
+trB="$h/b.jsonl"; transcript_dated 30 "$trB"
+render_at 200 "$h" "$(ultra_payload "$trB" 0)"
+grep -q '"five_hour_used_pct":"","seven_day_used_pct":"0","five_hour_resets_at":""' "$h/.claude/rate-limits.json" 2>/dev/null && ok \
+    || bad "UL1  the first Ultra reading is published, five-hour fields EMPTY" "0, empty five-hour" "$(cat "$h/.claude/rate-limits.json" 2>/dev/null)"
+grep -q '"resp_ts":[0-9]' "$h/.claude/rate-limits.json" 2>/dev/null && ok \
+    || bad "UL1  and carries the response it came from" "resp_ts" "$(cat "$h/.claude/rate-limits.json" 2>/dev/null)"
+grep -q '^week_used_pct=0$' "$h/.claude/quota-state" 2>/dev/null && ok \
+    || bad "UL1  and quota-state carries it" "week_used_pct=0" "$(cat "$h/.claude/quota-state" 2>/dev/null)"
+o=$(origin_of "$h")
+[ "$o" -ge $((NOW - 5)) ] 2>/dev/null && ok \
+    || bad "UL1  and the drop 93 -> 0 is a restart: the week starts now" "origin >= $((NOW - 5))" "$o"
+quiet "UL1"
+# UL2: a second session whose last response came BEFORE the restart (five minutes ago, 93%)
+# does not hand the file back, nor make the next 0% read as a second restart.
+trA="$h/a.jsonl"; transcript_dated 300 "$trA"
+render_at 200 "$h" "$(ultra_payload "$trA" 93)"
+grep -q '"seven_day_used_pct":"0"' "$h/.claude/rate-limits.json" 2>/dev/null && ok \
+    || bad "UL2  a pre-restart response does not hand 93% back" "0 in rate-limits.json" "$(cat "$h/.claude/rate-limits.json" 2>/dev/null)"
+render_at 200 "$h" "$(ultra_payload "$trB" 0)"
+equals "UL2  and the restart is not detected a second time" "$o" "$(origin_of "$h")"
+quiet "UL2"
+# UL3: a newer response that reads HIGHER (consumption rising) replaces it; the origin stays.
+printf '{"type":"assistant","timestamp":"%s"}\n' "$(iso_ago 5)" > "$trB"
+render_at 200 "$h" "$(ultra_payload "$trB" 2)"
+grep -q '"seven_day_used_pct":"2"' "$h/.claude/rate-limits.json" 2>/dev/null && ok \
+    || bad "UL3  the next Ultra reading replaces it" "2 in rate-limits.json" "$(cat "$h/.claude/rate-limits.json" 2>/dev/null)"
+equals "UL3  and the restart is not moved" "$o" "$(origin_of "$h")"
+quiet "UL3"
+# UL4: an IDLE account. The same reading, its response 30 minutes old, re-publishes itself, so
+# quota-state stays fresh for the spend guard - as a Max session with a live window does.
+h=$(new_home)
+conf "$h" "PUBLISH_STATE=yes"
+r=$(ep_ago 1800)
+tr="$h/t.jsonl"
+printf '{"type":"assistant","timestamp":"%s"}\n' "$(py "import datetime;print(datetime.datetime.fromtimestamp($r,datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.250Z'))")" > "$tr"
+printf '{"stamp":%s,"five_hour_used_pct":"","seven_day_used_pct":"4","five_hour_resets_at":"","seven_day_resets_at":"%s","session_id":"s","resp_ts":%s250}\n' \
+    $((NOW - 600)) $((NOW + 302400)) "$r" > "$h/.claude/rate-limits.json"
+render_at 200 "$h" "$(ultra_payload "$tr" 4)"
+qs_ts=$(sed -n 's/^ts=//p' "$h/.claude/quota-state" 2>/dev/null)
+[ "${qs_ts:-0}" -ge $((NOW - 5)) ] 2>/dev/null && ok \
+    || bad "UL4  an idle Ultra session keeps quota-state fresh" "ts >= $((NOW - 5))" "${qs_ts:-absent}"
+quiet "UL4"
+# UL5: ...but not past five hours, and never displacing a file it cannot order.
+h=$(new_home)
+conf "$h" "PUBLISH_STATE=yes"
+tr="$h/t.jsonl"; transcript_dated 1800 "$tr"
+render_at 200 "$h" "$(ultra_payload "$tr" 4)"
+[ -e "$h/.claude/rate-limits.json" ] && bad "UL5  a 30-minute-old response is not the first publisher" "absent" "$(cat "$h/.claude/rate-limits.json")" || ok
+h=$(new_home)
+conf "$h" "PUBLISH_STATE=yes"
+r=$(ep_ago 19000)
+printf '{"stamp":%s,"five_hour_used_pct":"","seven_day_used_pct":"4","five_hour_resets_at":"","seven_day_resets_at":"%s","session_id":"s","resp_ts":%s}\n' \
+    $((NOW - 600)) $((NOW + 302400)) "$r" > "$h/.claude/rate-limits.json"
+tr="$h/t.jsonl"; transcript_dated 19000 "$tr"
+render_at 200 "$h" "$(ultra_payload "$tr" 4)"
+[ -e "$h/.claude/quota-state" ] && bad "UL5  nor does a response over five hours old refresh anything" "no quota-state" "$(cat "$h/.claude/quota-state")" || ok
+quiet "UL5"
+# UL6: MAX, the response that landed just before its own window closed (no block, 60 s old),
+# while another Max session keeps the shared file current with a live window (written 5 s
+# ago): its 7% must not lower 22%, nor move the week (Codex review 2026-12-14, variant 2).
+h=$(new_home)
+conf "$h" "PUBLISH_STATE=yes"
+printf '{"stamp":%s,"five_hour_used_pct":"9","seven_day_used_pct":"22","five_hour_resets_at":"%s","seven_day_resets_at":"%s","session_id":"live"}\n' \
+    $((NOW - 5)) $((NOW + 16000)) $((NOW + 302400)) > "$h/.claude/rate-limits.json"
+printf '{"origin_ts":%s,"week_reset":%s,"seen_pct":"22","stamp":%s}\n' \
+    $((NOW + 302400 - 604800)) $((NOW + 302400)) $((NOW - 5)) > "$h/.claude/quota-origin"
+ob=$(origin_of "$h")
+tr="$h/t.jsonl"; transcript_dated 60 "$tr"
+render_at 200 "$h" "$(ultra_payload "$tr" 7)"
+grep -q '"seven_day_used_pct":"22"' "$h/.claude/rate-limits.json" 2>/dev/null && ok \
+    || bad "UL6  a Max response older than a live writer does not lower 22%" "22 in rate-limits.json" "$(cat "$h/.claude/rate-limits.json" 2>/dev/null)"
+equals "UL6  and does not move the week" "$ob" "$(origin_of "$h")"
+quiet "UL6"
+# UL7: MAX, the same with the five-hour block PRESENT but already past (Codex review
+# 2026-12-14, the main fixture): the 1.4.20 path - nothing lowered, nothing moved.
+h=$(new_home)
+conf "$h" "PUBLISH_STATE=yes"
+printf '{"stamp":%s,"five_hour_used_pct":"9","seven_day_used_pct":"22","five_hour_resets_at":"%s","seven_day_resets_at":"%s","session_id":"other"}\n' \
+    $((NOW - 10)) $((NOW + 18000)) $((NOW + 302400)) > "$h/.claude/rate-limits.json"
+printf '{"origin_ts":%s,"week_reset":%s,"seen_pct":"22","stamp":%s}\n' \
+    $((NOW + 302400 - 604800)) $((NOW + 302400)) $((NOW - 10)) > "$h/.claude/quota-origin"
+ob=$(origin_of "$h")
+tr="$h/t.jsonl"; transcript_dated 60 "$tr"
+P=$(printf '{"workspace":{"current_dir":"/tmp"},"model":{"display_name":"Opus 5"},"transcript_path":"%s","rate_limits":{"five_hour":{"used_percentage":40,"resets_at":%s},"seven_day":{"used_percentage":7,"resets_at":%s}}}' "$tr" $((NOW - 30)) $((NOW + 302400)))
+render_at 200 "$h" "$P"
+grep -q '"seven_day_used_pct":"22"' "$h/.claude/rate-limits.json" 2>/dev/null && ok \
+    || bad "UL7  a past five-hour block keeps the 1.4.20 path: 22% stays" "22 in rate-limits.json" "$(cat "$h/.claude/rate-limits.json" 2>/dev/null)"
+equals "UL7  and the week is not moved" "$ob" "$(origin_of "$h")"
+[ -e "$h/.claude/quota-state" ] && bad "UL7  and no quota-state is written" "absent" "$(cat "$h/.claude/quota-state")" || ok
+quiet "UL7"
+# UL8: a "<synthetic>" assistant entry (written on an interrupt) 30 s old after a real response
+# 19 hours old is no response: its old 7% does not lower 22% nor move the week.
+h=$(new_home)
+conf "$h" "PUBLISH_STATE=yes"
+printf '{"stamp":%s,"five_hour_used_pct":"","seven_day_used_pct":"22","five_hour_resets_at":"","seven_day_resets_at":"%s","session_id":"live"}\n' \
+    $((NOW - 60)) $((NOW + 302400)) > "$h/.claude/rate-limits.json"
+printf '{"origin_ts":%s,"week_reset":%s,"seen_pct":"22","stamp":%s}\n' \
+    $((NOW + 302400 - 604800)) $((NOW + 302400)) $((NOW - 60)) > "$h/.claude/quota-origin"
+ob=$(origin_of "$h")
+tr="$h/t.jsonl"
+printf '{"type":"assistant","timestamp":"%s","message":{"model":"claude-opus-5-5"}}\n{"type":"assistant","timestamp":"%s","message":{"model":"<synthetic>"}}\n' "$(iso_ago 68400)" "$(iso_ago 30)" > "$tr"
+render_at 200 "$h" "$(ultra_payload "$tr" 7)"
+grep -q '"seven_day_used_pct":"22"' "$h/.claude/rate-limits.json" 2>/dev/null && ok \
+    || bad "UL8  a synthetic entry is no response: 22% stays" "22 in rate-limits.json" "$(cat "$h/.claude/rate-limits.json" 2>/dev/null)"
+equals "UL8  and the week is not moved" "$ob" "$(origin_of "$h")"
+quiet "UL8"
+# UL9: publication OFF, two sessions either side of a restart: quota-origin is ordered by
+# response too, so the older one cannot rewrite `seen_pct` high and fake a second restart.
+h=$(new_home)
+conf "$h" "PUBLISH_STATE=no"
+printf '{"origin_ts":%s,"week_reset":%s,"seen_pct":"93","stamp":%s}\n' \
+    $((NOW + 302400 - 604800)) $((NOW + 302400)) $((NOW - 600)) > "$h/.claude/quota-origin"
+trB="$h/b.jsonl"; transcript_dated 20 "$trB"
+render_at 200 "$h" "$(ultra_payload "$trB" 0)"
+o=$(origin_of "$h")
+[ "$o" -ge $((NOW - 5)) ] 2>/dev/null && ok || bad "UL9  publication off: the restart is still seen" "origin >= $((NOW - 5))" "$o"
+trA="$h/a.jsonl"; transcript_dated 300 "$trA"
+render_at 200 "$h" "$(ultra_payload "$trA" 93)"
+grep -q '"seen_pct":"0"' "$h/.claude/quota-origin" && ok \
+    || bad "UL9  and a pre-restart response does not rewrite seen_pct" "seen_pct 0" "$(cat "$h/.claude/quota-origin")"
+quiet "UL9"
+# UL10: two responses in the SAME second, either side of a restart (Codex review 2026-12-14,
+# round 2): the milliseconds order them, so the earlier 93% cannot hand the file back.
+iso_ms() { py "import datetime;b=datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)-datetime.timedelta(seconds=30);print((b+datetime.timedelta(milliseconds=$1)).strftime('%Y-%m-%dT%H:%M:%S.')+'%03d'%$1+'Z')"; }
+h=$(new_home)
+conf "$h" "PUBLISH_STATE=yes"
+printf '{"stamp":%s,"five_hour_used_pct":"9","seven_day_used_pct":"93","five_hour_resets_at":"%s","seven_day_resets_at":"%s","session_id":"max"}\n' \
+    $((NOW - 600)) $((NOW + 16000)) $((NOW + 302400)) > "$h/.claude/rate-limits.json"
+printf '{"origin_ts":%s,"week_reset":%s,"seen_pct":"93","stamp":%s}\n' \
+    $((NOW + 302400 - 604800)) $((NOW + 302400)) $((NOW - 600)) > "$h/.claude/quota-origin"
+trA="$h/a.jsonl"; printf '{"type":"assistant","timestamp":"%s"}\n' "$(iso_ms 100)" > "$trA"
+trB="$h/b.jsonl"; printf '{"type":"assistant","timestamp":"%s"}\n' "$(iso_ms 900)" > "$trB"
+render_at 200 "$h" "$(ultra_payload "$trB" 0)"
+o=$(origin_of "$h")
+render_at 200 "$h" "$(ultra_payload "$trA" 93)"
+grep -q '"seven_day_used_pct":"0"' "$h/.claude/rate-limits.json" 2>/dev/null && ok \
+    || bad "UL10 an earlier response in the same second does not hand 93% back" "0 in rate-limits.json" "$(cat "$h/.claude/rate-limits.json" 2>/dev/null)"
+render_at 200 "$h" "$(ultra_payload "$trB" 0)"
+equals "UL10 and the restart is not detected a second time" "$o" "$(origin_of "$h")"
+quiet "UL10"
+# UL11: a `tie` reading (response 30 min old) re-publishes only itself: a DIFFERENT reading
+# newer than the one on disk does not replace it, nor date a restart now (round 2).
+h=$(new_home)
+conf "$h" "PUBLISH_STATE=yes"
+printf '{"stamp":%s,"five_hour_used_pct":"","seven_day_used_pct":"93","five_hour_resets_at":"","seven_day_resets_at":"%s","session_id":"s","resp_ts":%s000}\n' \
+    $((NOW - 600)) $((NOW + 302400)) "$(ep_ago 2400)" > "$h/.claude/rate-limits.json"
+printf '{"origin_ts":%s,"week_reset":%s,"seen_pct":"93","stamp":%s,"resp_ts":%s000}\n' \
+    $((NOW + 302400 - 604800)) $((NOW + 302400)) $((NOW - 600)) "$(ep_ago 2400)" > "$h/.claude/quota-origin"
+ob=$(origin_of "$h")
+tr="$h/t.jsonl"; transcript_dated 1800 "$tr"
+render_at 200 "$h" "$(ultra_payload "$tr" 0)"
+grep -q '"seven_day_used_pct":"93"' "$h/.claude/rate-limits.json" 2>/dev/null && ok \
+    || bad "UL11 a different 30-minute-old reading does not replace the file" "93 in rate-limits.json" "$(cat "$h/.claude/rate-limits.json" 2>/dev/null)"
+equals "UL11 and does not date a restart now" "$ob" "$(origin_of "$h")"
+quiet "UL11"
+# UL12: an announced restart (RESET_AT_RENEWAL) is confirmed by a no-block reading only from a
+# response given AFTER the instant (round 2) - and still is, from one given after it.
+for spec in "UL12|500|no" "UL12b|20|yes"; do
+    id=${spec%%|*}; rest=${spec#*|}; age=${rest%%|*}; conf_ok=${rest#*|}
+    h=$(new_home)
+    conf "$h" "PUBLISH_STATE=yes
+RENEWAL_TIME=$(at -300 %H:%M)
+RESET_AT_RENEWAL=$(at -300 %Y-%m-%d)"
+    tr="$h/t.jsonl"; transcript_dated "$age" "$tr"
+    render_at 200 "$h" "$(ultra_payload "$tr" 4)"
+    o=$(origin_of "$h")
+    if [ "$conf_ok" = yes ]; then
+        [ "$o" -gt $((NOW - 400)) ] 2>/dev/null && ok || bad "$id a response after the instant confirms it" "origin within the last 400 s" "$o"
+    else
+        equals "$id a response from before the instant confirms nothing" "$((NOW + 302400 - 604800))" "$o"
+    fi
+    quiet "$id"
+done
 
 # A date outside the current window, a malformed one, and no line at all: seven days.
 for spec in "R10|$(at 864000 %Y-%m-%d)|outside the window" "R11|2026-1-5|malformed" "R12||absent"; do

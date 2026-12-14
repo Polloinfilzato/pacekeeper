@@ -928,8 +928,61 @@ if [ "$is_subscriber" = true ] && [ "$PK_CAN_WRITE" = yes ]; then
     if [ -n "$transcript_path" ] && [ "$transcript_path" != "null" ]; then
         _rl_sid=${transcript_path##*/}; _rl_sid=${_rl_sid%.jsonl}
     fi
-    _rl_payload=$(printf '{"stamp":%s,"five_hour_used_pct":"%s","seven_day_used_pct":"%s","five_hour_resets_at":"%s","seven_day_resets_at":"%s","session_id":"%s"}' \
-        "$_rl_now" "$five_pct" "$week_pct" "$five_reset" "$week_reset" "$(pk_json_escape "$_rl_sid")")
+    # ULTRA: A PLAN WITH NO FIVE-HOUR WINDOW AT ALL. Measured 2026-12-14 at 04:28: on the switch
+    # from Max 5x to Ultra, Claude Code stopped sending the `five_hour` block for good, and the
+    # live weekly figure read 0% at an unchanged deadline after 93%. Every rule below reads "no
+    # live five-hour deadline" as "an old reading", so nothing was published again: the shared
+    # file and quota-state froze, the spend guard turned YELLOW (= RED, no run could start) and
+    # the agent governor, finding the reading too old, stopped braking at all.
+    # EVERYTHING ADDED FOR IT IS GATED ON THE BLOCK BEING ABSENT (`five_reset` empty). A reading
+    # that carries a five-hour block - live or past - takes exactly the 1.4.20 path, byte for
+    # byte, so a return to a Max plan changes nothing (Ema, 2026-12-14 04:54).
+    # Without the window, what orders two readings is the MODEL RESPONSE that produced them: the
+    # `timestamp` of the last top-level `type: assistant` entry of the transcript (not the
+    # "<synthetic>" one Claude Code writes on an interrupt; not a local entry - a slash command,
+    # a `!` line - which is dated too and carries no new reading). It is published as `resp_ts`,
+    # appended after the original keys and only on such readings, so a later reading can tell
+    # whether it is newer than the one on disk; `stamp` cannot, it is "now" for every writer.
+    #   new  the response is at most ten minutes old: a reading that may replace the shared one
+    #   tie  up to five hours old (a five-hour window's lifetime): it may only re-publish the
+    #        SAME reading (resp_ts equal), which keeps quota-state fresh while the account idles,
+    #        as a Max session with a live window does
+    _rl_resp=""; _rl_nowin=no; _rl_rfield=""
+    if [ -z "$five_reset" ] && [ -n "$transcript_path" ] && [ "$transcript_path" != "null" ] \
+       && [ -f "$transcript_path" ]; then
+        _rl_rts=$(tail -c 65536 "$transcript_path" 2>/dev/null \
+            | jq -Rr 'fromjson? | objects | select(.type == "assistant" and ((.message.model // "") != "<synthetic>")) | .timestamp | strings' 2>/dev/null \
+            | tail -n 1)
+        # The MILLISECONDS are kept for the ordering: two sessions answered within the same
+        # second, on either side of a restart, are otherwise equal and hand the file back and
+        # forth (Codex review 2026-12-14, round 2). Seconds still measure the age.
+        _rl_rms=000
+        case "$_rl_rts" in *.*) _rl_rms=${_rl_rts#*.}; _rl_rms=${_rl_rms%Z}; _rl_rms="${_rl_rms}000"; _rl_rms=${_rl_rms:0:3} ;; esac
+        case "$_rl_rms" in [0-9][0-9][0-9]) ;; *) _rl_rms=000 ;; esac
+        _rl_rts=${_rl_rts%%.*}; _rl_rts=${_rl_rts%Z}
+        case "$_rl_rts" in
+            [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]) ;;
+            *) _rl_rts="" ;;
+        esac
+        [ -n "$_rl_rts" ] && _rl_resp=$(date -j -u -f '%Y-%m-%dT%H:%M:%S' "$_rl_rts" +%s 2>/dev/null \
+                                       || date -u -d "${_rl_rts}Z" +%s 2>/dev/null)
+        pk_int "$_rl_resp" || _rl_resp=""
+    fi
+    if [ -n "$_rl_resp" ]; then
+        _rl_rage=$(( _rl_now - _rl_resp ))
+        if [ "$_rl_rage" -ge -60 ] && [ "$_rl_rage" -le 600 ]; then _rl_nowin=new
+        elif [ "$_rl_rage" -gt 600 ] && [ "$_rl_rage" -le 18000 ]; then _rl_nowin=tie
+        fi
+        _rl_respms=$(( _rl_resp * 1000 + 10#$_rl_rms ))     # resp_ts is in MILLISECONDS
+        [ "$_rl_nowin" != no ] && _rl_rfield=",\"resp_ts\":$_rl_respms"
+    fi
+    # A RESTART-SHAPED DROP, by the rule the restart block applies below: ten points or more,
+    # landing at or under 15%.
+    pk_restart_shape() {   # $1 previous weekly %, $2 this weekly %
+        [ -n "$1" ] && [ -n "$2" ] && [ $(( $1 - $2 )) -ge 10 ] 2>/dev/null && [ "$2" -le 15 ] 2>/dev/null
+    }
+    _rl_payload=$(printf '{"stamp":%s,"five_hour_used_pct":"%s","seven_day_used_pct":"%s","five_hour_resets_at":"%s","seven_day_resets_at":"%s","session_id":"%s"%s}' \
+        "$_rl_now" "$five_pct" "$week_pct" "$five_reset" "$week_reset" "$(pk_json_escape "$_rl_sid")" "$_rl_rfield")
 
     # 1. the per-session file: unconditional among the writers, but still gated by the
     # user's answer. Everything under this heading is DATA PUBLISHED FOR OTHER TOOLS -
@@ -1029,7 +1082,54 @@ if [ "$is_subscriber" = true ] && [ "$PK_CAN_WRITE" = yes ]; then
     _wp_int=${week_pct%%.*}                    # il server manda anche "14.000000000000002"
     [ -f "$HOME/.claude/rate-limits.json" ] &&
         { read -r _rl_old < "$HOME/.claude/rate-limits.json" 2>/dev/null || _rl_old=""; }
-    if [ -n "$_rl_old" ] && [ "${_rl_old#*\"five_hour_resets_at\":\"}" != "$_rl_old" ]; then
+    if [ "$_rl_nowin" != no ]; then
+        # A READING WITH NO FIVE-HOUR BLOCK AND A RECENT RESPONSE (see ULTRA above). Ordered by
+        # the response, never by a deadline it does not have.
+        _rl_osr=""; _rl_ost=""
+        case "$_rl_old" in *'"five_hour_resets_at":"'*) _rl_o5=${_rl_old#*\"five_hour_resets_at\":\"}; _rl_o5=${_rl_o5%%\"*} ;; esac
+        case "$_rl_old" in *'"seven_day_used_pct":"'*) _rl_o7p=${_rl_old#*\"seven_day_used_pct\":\"}; _rl_o7p=${_rl_o7p%%\"*}; _rl_o7p=${_rl_o7p%%.*} ;; esac
+        case "$_rl_old" in *'"seven_day_resets_at":"'*) _rl_o7r=${_rl_old#*\"seven_day_resets_at\":\"}; _rl_o7r=${_rl_o7r%%\"*} ;; esac
+        case "$_rl_old" in *'"resp_ts":'*) _rl_osr=${_rl_old#*\"resp_ts\":}; _rl_osr=${_rl_osr%%[,\}]*} ;; esac
+        case "$_rl_old" in *'"stamp":'*) _rl_ost=${_rl_old#*\"stamp\":}; _rl_ost=${_rl_ost%%[,\}]*} ;; esac
+        pk_int "$_rl_osr" || _rl_osr=""; pk_int "$_rl_ost" || _rl_ost=""
+        pk_int "$_rl_o7p" || _rl_o7p=""
+        if [ -z "$_rl_old" ]; then
+            # Nobody has published: only a response of the last ten minutes may be the first.
+            if [ "$_rl_nowin" = new ]; then _rl_fresh=yes; else _rl_write=no; fi
+        elif [ -n "$_rl_o7r" ] && [ -n "$week_reset" ] && [ "$week_reset" -lt "$_rl_o7r" ] 2>/dev/null; then
+            _rl_write=no                       # an older weekly window never wins
+        elif [ -n "$_rl_osr" ]; then
+            # Both readings carry their response: the newer one wins, an equal one re-publishes
+            # itself. A LOWER newer reading is published too - it is the newer truth, a restart
+            # or the server correcting itself. Two sessions on either side of a restart can no
+            # longer hand the file back and forth (Codex review 2026-12-14: 0, 93, 0, 93, and a
+            # restart detected again at every 0).
+            # A `tie` reading (response 10 min - 5 h old) re-publishes only ITSELF: equal, never
+            # merely newer - an old response must not date a restart "now" (Codex, round 2).
+            if { [ "$_rl_nowin" = new ] && [ "$_rl_respms" -ge "$_rl_osr" ] 2>/dev/null; } \
+               || [ "$_rl_respms" -eq "$_rl_osr" ] 2>/dev/null; then
+                _rl_fresh=yes
+            else
+                _rl_write=no
+            fi
+        elif [ "$_rl_nowin" != new ]; then
+            _rl_write=no                       # an old response cannot displace a file it cannot order
+        elif [ "$_rl_o5" -gt "$_rl_now" ] 2>/dev/null \
+             && ! [ "$_rl_resp" -gt "${_rl_ost:-0}" ] 2>/dev/null; then
+            # The file on disk still has a LIVE five-hour window and was written after our
+            # response: a Max session is active and keeps it current. Ours is the older reading
+            # (the response that landed just before its own window closed).
+            _rl_write=no
+        elif [ "$_rl_o7r" = "$week_reset" ] && [ -n "$_rl_o7p" ] && [ "$_wp_int" -lt "$_rl_o7p" ] 2>/dev/null \
+             && ! pk_restart_shape "$_rl_o7p" "$_wp_int"; then
+            # A file with no response to order against (written by 1.4.20, or by a reading with a
+            # past deadline): within the same week only a restart may lower it. The Ultra switch
+            # itself is this case - 93% published by Max, 0% from the first Ultra response.
+            _rl_write=no
+        else
+            _rl_fresh=yes
+        fi
+    elif [ -n "$_rl_old" ] && [ "${_rl_old#*\"five_hour_resets_at\":\"}" != "$_rl_old" ]; then
         _rl_o5=${_rl_old#*\"five_hour_resets_at\":\"}; _rl_o5=${_rl_o5%%\"*}
         _rl_o7p=${_rl_old#*\"seven_day_used_pct\":\"}; _rl_o7p=${_rl_o7p%%\"*}
         _rl_o7p=${_rl_o7p%%.*}
@@ -1107,7 +1207,7 @@ if [ "$is_subscriber" = true ] && [ "$PK_CAN_WRITE" = yes ]; then
     # question, and the answer is the `timestamp` of the last dated entry. Across 400 real
     # transcripts that entry sat at most 2925 bytes from the end, so the last 64 KiB hold it;
     # one that cannot be found or read is not recent, which is the 1.4.8 behaviour.
-    if ! [ "$five_reset" -gt "$_rl_now" ] 2>/dev/null; then
+    if [ "$_rl_nowin" = no ] && ! [ "$five_reset" -gt "$_rl_now" ] 2>/dev/null; then
         _rl_recent=no
         if [ -n "$transcript_path" ] && [ "$transcript_path" != "null" ] && [ -f "$transcript_path" ]; then
             _rl_tage=$(( _rl_now - $(pk_mtime "$transcript_path") ))
@@ -1135,6 +1235,13 @@ if [ "$is_subscriber" = true ] && [ "$PK_CAN_WRITE" = yes ]; then
             fi
         fi
         [ "$_rl_recent" = yes ] || { _rl_write=no; _rl_fresh=no; }
+        # A file ordered by response (`resp_ts`, see ULTRA above) is not overwritten by a reading
+        # with no block and no response of its own in the last five hours: on Ultra that is a
+        # session idle since before a restart, whose old figure a slash command would otherwise
+        # publish again. Only without a block: a reading that carries one keeps the 1.4.20 path.
+        if [ -z "$five_reset" ]; then
+            case "$_rl_old" in *'"resp_ts":'*) _rl_write=no; _rl_fresh=no ;; esac
+        fi
         # AND EVEN A RECENT RESPONSE WITH NO FIVE-HOUR WINDOW MAY NOT LOWER a weekly figure
         # already published for the same weekly window. Consumption does not fall inside a
         # window; the one thing that lowers it is a restart, and a restart is only believed from
@@ -1175,8 +1282,23 @@ if [ "$is_subscriber" = true ] && [ "$PK_CAN_WRITE" = yes ]; then
     # judged against `seen_pct`, reads as a restart (2026-11-01, d1/6 on a counter that never
     # went down). A real restart arrives in a response, and a response carries the window;
     # the one that lands a second before it closes is judged at the next call instead.
+    # EXCEPT ON A PLAN THAT HAS NO WINDOW (Ultra, 2026-12-14): there no response ever carries
+    # one, and this block would never run again - the origin frozen, a mid-week restart missed,
+    # the permissive error. A reading of the ULTRA branch above (no block, a response of its own,
+    # newer than the one quota-origin was last written from) enters it as well. The response
+    # order matters with publication off, where no shared file arbitrates: without it a session
+    # from before a restart would rewrite `seen_pct` high, and the next one low would read as a
+    # second restart.
+    _qo_rok=yes
+    if [ "$_rl_nowin" != no ] && [ -f "$HOME/.claude/quota-origin" ]; then
+        _qo_rl=""; { read -r _qo_rl < "$HOME/.claude/quota-origin"; } 2>/dev/null || _qo_rl=""
+        case "$_qo_rl" in
+            *'"resp_ts":'*) _qo_rr=${_qo_rl#*\"resp_ts\":}; _qo_rr=${_qo_rr%%[,\}]*}
+                            pk_int "$_qo_rr" && [ "$_rl_respms" -lt "$_qo_rr" ] 2>/dev/null && _qo_rok=no ;;
+        esac
+    fi
     if [ "$_rl_write" = yes ] && [ "$_rl_fresh" = yes ] && [ "$_rl_locked" = yes ] \
-       && [ "$five_reset" -gt "$_rl_now" ] 2>/dev/null \
+       && { [ "$five_reset" -gt "$_rl_now" ] 2>/dev/null || { [ "$_rl_nowin" != no ] && [ "$_qo_rok" = yes ]; }; } \
        && [ -n "$week_reset" ] && [ "$week_reset" != "null" ] && [ -n "$_wp_int" ]; then
         _qo_origin=""; _qo_line=""; _qo_seen=""
         [ -f "$HOME/.claude/quota-origin" ] &&
@@ -1309,6 +1431,9 @@ if [ "$is_subscriber" = true ] && [ "$PK_CAN_WRITE" = yes ]; then
         # Once accepted, the instant is written into quota-origin like any detected restart,
         # so every later render - and the spend guard - reads it from there.
         _qo_ra=$(pk_reset_at_ep)
+        # A reading of the ULTRA branch confirms an announcement only from a response given
+        # AFTER the announced instant: one from before it observed nothing (Codex, round 2).
+        if [ "$_rl_nowin" != no ] && ! [ "${_rl_resp:-0}" -ge "${_qo_ra:-0}" ] 2>/dev/null; then _qo_ra=""; fi
         if [ -n "$_qo_ra" ] && [ "$_qo_ra" -le "$_rl_now" ] 2>/dev/null \
            && [ "$_qo_ra" -gt "$_qo_base" ] 2>/dev/null \
            && [ "$_qo_ra" -lt "$week_reset" ] 2>/dev/null \
@@ -1318,8 +1443,8 @@ if [ "$is_subscriber" = true ] && [ "$PK_CAN_WRITE" = yes ]; then
             _qo_origin=$_qo_ra
         fi
         # Per-process temporary name: two redraws landing together must not share one.
-        { printf '{"origin_ts":%s,"week_reset":%s,"seen_pct":"%s","stamp":%s}\n' \
-            "$_qo_origin" "$week_reset" "$_wp_int" "$_rl_now" \
+        { printf '{"origin_ts":%s,"week_reset":%s,"seen_pct":"%s","stamp":%s%s}\n' \
+            "$_qo_origin" "$week_reset" "$_wp_int" "$_rl_now" "$_rl_rfield" \
             > "$HOME/.claude/quota-origin.tmp.$$" \
             && mv -f "$HOME/.claude/quota-origin.tmp.$$" "$HOME/.claude/quota-origin"; } 2>/dev/null
     fi
