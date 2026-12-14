@@ -20,7 +20,7 @@
 #     message then gets printed over a failure.
 set -euo pipefail
 
-VERSION="1.4.21"
+VERSION="1.4.22"
 # PIPED IN, THE SCRIPT HAS NO FILE AND NO FOLDER. `curl … | bash` is the install command the
 # README hands out, and there `BASH_SOURCE` is unset: under `set -u` the bare
 # `${BASH_SOURCE[0]}` killed the installer on its first line, with "unbound variable" and
@@ -850,6 +850,11 @@ if [ -n "$_pv_home" ]; then
     _pv_tier=""
     [ -f "$HOME/.claude.json" ] && _pv_tier=$(sed -n 's/.*"organizationRateLimitTier"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$HOME/.claude.json" 2>/dev/null | head -1)
     [ -n "$_pv_tier" ] && printf '{\n  "organizationRateLimitTier": "%s"\n}\n' "$_pv_tier" > "$_pv_home/.claude.json"
+    # Ultra shares the rate tier of Max 20x; its name is a separate field (statusline.sh reads
+    # it for that one word), so the preview carries it too, and nothing else of the profile.
+    if [ -n "$_pv_tier" ] && sed -n 's/.*"planDisplayName"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$HOME/.claude.json" 2>/dev/null | head -1 | grep -qix 'ultra'; then
+        printf '{\n  "organizationRateLimitTier": "%s",\n  "planDisplayName": "Ultra"\n}\n' "$_pv_tier" > "$_pv_home/.claude.json"
+    fi
     if ! printf '%s\n' "$preview_json" | HOME="$_pv_home" TMPDIR="$_pv_home/tmp/" bash "$CLAUDE_DIR/statusline.sh"; then
         warn "the preview failed — the numbers in it are made up, but the failure is real"
     fi

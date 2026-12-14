@@ -978,6 +978,15 @@ if [ "$is_subscriber" = true ] && [ "$PK_CAN_WRITE" = yes ]; then
     fi
     # A RESTART-SHAPED DROP, by the rule the restart block applies below: ten points or more,
     # landing at or under 15%.
+    # quota-origin written from a response NEWER than ours: with publication off until a moment
+    # ago it may know of a restart the shared file never saw, and ours is from before it
+    # (Codex review 2026-12-14).
+    pk_origin_newer() {
+        local _l="" _r=""
+        { read -r _l < "$HOME/.claude/quota-origin"; } 2>/dev/null || return 1
+        case "$_l" in *'"resp_ts":'*) _r=${_l#*\"resp_ts\":}; _r=${_r%%[,\}]*} ;; *) return 1 ;; esac
+        pk_int "$_r" && [ "$_rl_respms" -lt "$_r" ] 2>/dev/null
+    }
     pk_restart_shape() {   # $1 previous weekly %, $2 this weekly %
         [ -n "$1" ] && [ -n "$2" ] && [ $(( $1 - $2 )) -ge 10 ] 2>/dev/null && [ "$2" -le 15 ] 2>/dev/null
     }
@@ -1121,10 +1130,20 @@ if [ "$is_subscriber" = true ] && [ "$PK_CAN_WRITE" = yes ]; then
             # (the response that landed just before its own window closed).
             _rl_write=no
         elif [ "$_rl_o7r" = "$week_reset" ] && [ -n "$_rl_o7p" ] && [ "$_wp_int" -lt "$_rl_o7p" ] 2>/dev/null \
-             && ! pk_restart_shape "$_rl_o7p" "$_wp_int"; then
+             && { pk_origin_newer \
+                  || { ! pk_restart_shape "$_rl_o7p" "$_wp_int" \
+                       && ! { [ -n "$_rl_ost" ] && [ "$_rl_resp" -gt "$_rl_ost" ] 2>/dev/null; }; }; }; then
             # A file with no response to order against (written by 1.4.20, or by a reading with a
             # past deadline): within the same week only a restart may lower it. The Ultra switch
             # itself is this case - 93% published by Max, 0% from the first Ultra response.
+            # UNLESS OUR RESPONSE IS YOUNGER THAN THE FILE ITSELF. The reading in a file is never
+            # younger than the moment it was written, so a response after that `stamp` is the
+            # newer truth, and within one week a counter only falls by a restart or a correction
+            # of the server: whatever it lands on. Measured 2026-12-14 on a second account of
+            # the same machine: the file held 81% from 22:59 the night before (a Max reading,
+            # its window long closed), the first Ultra response read 58%, and the "lands at 15%
+            # or under" shape refused it on every redraw - nothing published for the rest of
+            # the week.
             _rl_write=no
         else
             _rl_fresh=yes
@@ -2448,7 +2467,10 @@ fi
 # about to change.
 # Six-hour cache: the plan does not change between one refresh of the status line and the next.
 tier_label=""
-tier_cache="${cache_dir}/tier"
+# The cache name carries the generation of the reader: a cache written by a version that did not
+# know `planDisplayName` holds "Max 20x" for an Ultra account, and must not be believed for six
+# more hours by the version that does.
+tier_cache="${cache_dir}/tier-v2"
 # The six-hour cache has to be broken when the SOURCE changes too, not only by the manual
 # override. Measured 2026-09-03: the plan changed to Max 5x at 15:41, ~/.claude.json already
 # said so, and the status line went on showing "Max 20x" because the cache had been written at
@@ -2467,7 +2489,22 @@ if [ -z "$tier_label" ]; then
         # ~/.claude.json is written INDENTED: there is a space between the colon and the
         # value, and a `"key":"value"` pattern with no space never matches and never says so.
         tier_raw=$(sed -n 's/.*"organizationRateLimitTier"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$HOME/.claude.json" 2>/dev/null | head -1)
+        # ULTRA CARRIES THE RATE TIER OF MAX 20X. Measured 2026-12-14 after a switch from
+        # Max 5x to Ultra: `organizationRateLimitTier` went to `default_claude_max_20x` and
+        # stayed there, so the plan was drawn as "Max 20x". The name of the plan is in
+        # `planDisplayName` ("Ultra"), which Claude Code wrote only after a fresh /login.
+        # It is read for ONE word, whole: any other value (absent, "Max", "Ultra Plus", a
+        # future label) leaves the rate tier in charge, so every Max account is labelled
+        # exactly as before. And only on the rate tier Ultra was measured with: the name is
+        # written by a /login, and nothing says a later profile refresh rewrites it - a stale
+        # "Ultra" next to a tier gone to max_5x is a downgrade, and the tier says so (Codex
+        # review 2026-12-14). Ultra -> Max 20x keeps the tier and cannot be told apart until
+        # the name changes: a limit, not a guess.
+        _pk_pdn=$(sed -n 's/.*"planDisplayName"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$HOME/.claude.json" 2>/dev/null | head -1)
+        _pk_pdn=$(printf '%s' "$_pk_pdn" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
+        case "$tier_raw" in *max_20x*) [ "$_pk_pdn" = ultra ] && tier_raw="Ultra" ;; esac
         case "$tier_raw" in
+            Ultra)     ;;
             *max_20x*) tier_raw="Max 20x" ;;
             *max_5x*)  tier_raw="Max 5x" ;;
             *pro*)     tier_raw="Pro" ;;
@@ -2564,10 +2601,32 @@ if [ -n "$tier_label" ] && [ -f "$HOME/.claude.json" ] \
    && ! { [ -f "$renew_conf" ] && grep -Eq '^[[:space:]]*TIER[[:space:]]*=' "$renew_conf" 2>/dev/null; }; then
     _ps_stamp=""; _ps_prev=""
     [ -f "$plan_seen" ] && IFS=' ' read -r _ps_stamp _ps_prev < "$plan_seen" 2>/dev/null
+    # WHO WROTE "Max 20x" INTO plan-seen. Ultra shares the rate tier of Max 20x, and the name
+    # that tells them apart is only in the profile after a /login: until then, this version too
+    # reads an Ultra account as "Max 20x", and so did every version before it. So a move
+    # Max 20x -> Ultra is a purchase only if the "Max 20x" before it was READ BY NAME; when it
+    # was inferred from the tier, it is the same plan now named - a RELABEL: logged, nothing
+    # moved (the purchase, if there was one, was logged under the old name with its renewal
+    # time). `plan-seen.named` says that the profile carried a planDisplayName the last time
+    # the plan was judged. Written and removed only by a redraw that JUDGED the plan: one that
+    # lost the lock below has judged nothing (Codex review 2026-12-14). A Max account whose
+    # profile has no name never gets the file: its files stay those of 1.4.20.
+    # Known limit: a Max 20x account with no name that buys Ultra and only then gets a name
+    # reads as a relabel - the log line says so, and the receipt has the minute.
+    pk_mark_named() {
+        if sed -n 's/.*"planDisplayName"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$HOME/.claude.json" 2>/dev/null | head -1 | grep -q '[^[:space:]]'; then
+            [ -f "$plan_seen.named" ] || : > "$plan_seen.named" 2>/dev/null
+        else
+            rm -f "$plan_seen.named" 2>/dev/null
+        fi
+    }
+    _ps_known=no
+    [ -f "$plan_seen.named" ] && _ps_known=yes
     case "$_ps_stamp" in *[!0-9]*|"") _ps_stamp=""; _ps_prev="" ;; esac
     if [ -z "$_ps_prev" ]; then
         { printf '%s %s\n' "$now" "$tier_label" > "$plan_seen.tmp.$$" \
             && mv -f "$plan_seen.tmp.$$" "$plan_seen"; } 2>/dev/null
+        pk_mark_named
     elif [ "$_ps_prev" != "$tier_label" ]; then
         # One redraw at a time. Several sessions redraw within the same second, and each
         # would otherwise log the same change and rewrite the same file. A lock nobody
@@ -2586,10 +2645,11 @@ if [ -n "$tier_label" ] && [ -f "$HOME/.claude.json" ] \
             # Written FIRST: whatever fails below, the change is never noticed twice.
             { printf '%s %s\n' "$now" "$tier_label" > "$plan_seen.tmp.$$" \
                 && mv -f "$plan_seen.tmp.$$" "$plan_seen"; } 2>/dev/null
-            # Pro < Max 5x < Max 20x. Anything else (Team, an unknown label) has no rank,
-            # and a move with no rank on one side is logged and moves nothing.
+            pk_mark_named
+            # Pro < Max 5x < Max 20x < Ultra. Anything else (Team, an unknown label) has no
+            # rank, and a move with no rank on one side is logged and moves nothing.
             pk_plan_rank() {
-                case "$1" in "Max 20x") echo 3 ;; "Max 5x") echo 2 ;; Pro) echo 1 ;; *) echo 0 ;; esac
+                case "$1" in Ultra) echo 4 ;; "Max 20x") echo 3 ;; "Max 5x") echo 2 ;; Pro) echo 1 ;; *) echo 0 ;; esac
             }
             _ps_from=$(pk_plan_rank "$_ps_prev"); _ps_to=$(pk_plan_rank "$tier_label")
             _ps_kind="change"
@@ -2609,11 +2669,15 @@ if [ -n "$tier_label" ] && [ -f "$HOME/.claude.json" ] \
                     | sed -n 's/^[^ ]* [^ ]* \(.*\) -> \(.*\) (last seen.*/\1 -> \2/p')
                 [ "$_ps_back" = "$tier_label -> $_ps_prev" ] && _ps_kind="bounce"
             fi
+            # After the bounce: a snap-back is a bounce whatever the name says.
+            [ "$_ps_kind" = upgrade ] && [ "$_ps_known" = no ] && [ "$_ps_prev" = "Max 20x" ] \
+                && [ "$tier_label" = Ultra ] && _ps_kind="relabel"
             _ps_day=$(pk_date "$now" '+%-d')
             _ps_hhmm=$(pk_date "$now" '+%H:%M')
             _ps_iso=$(pk_date "$now" '+%Y-%m-%dT%H:%M:%S%z')
             _ps_last=$(pk_date "$_ps_stamp" '+%Y-%m-%dT%H:%M:%S%z')
             _ps_moved="billing anniversary kept"
+            [ "$_ps_kind" = relabel ] && _ps_moved="same plan, now read by name; nothing moved - if it was a purchase, take RENEWAL_DAY and RENEWAL_TIME from the receipt"
             # Only the monthly form is moved. A fixed RENEWAL= date is a yearly plan, whose
             # cycle an upgrade does not restart the same way - that one stays hand-written.
             if [ "$_ps_kind" = upgrade ] && [ -n "$_ps_day" ] && [ -n "$_ps_hhmm" ] \
@@ -2646,6 +2710,7 @@ if [ -n "$tier_label" ] && [ -f "$HOME/.claude.json" ] \
     elif [ $(( now - _ps_stamp )) -ge 300 ] 2>/dev/null; then
         # Same plan: the stamp is refreshed now and then, so that the "last seen" bound on
         # a future change stays tight without rewriting the file on every redraw.
+        pk_mark_named
         { printf '%s %s\n' "$now" "$tier_label" > "$plan_seen.tmp.$$" \
             && mv -f "$plan_seen.tmp.$$" "$plan_seen"; } 2>/dev/null
     fi

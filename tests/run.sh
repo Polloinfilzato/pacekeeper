@@ -628,6 +628,119 @@ mkdir -p "$h/.claude/.plan-seen.lock"
 set_plan "$h" default_claude_max_20x; render "$h" "$(payload 22.5 41.2)"
 equals "P10b a live lock means somebody else has it" "" "$(plan_log "$h")"
 
+
+# ULTRA IS READ BY NAME. Measured 2026-12-14 after Max 5x -> Ultra: the rate tier went to
+# default_claude_max_20x and the plan was drawn as "Max 20x"; after a /login the profile also
+# carried planDisplayName "Ultra". Only that one word is read; anything else leaves the tier
+# in charge.
+set_profile() {
+    printf '{\n  "organizationRateLimitTier": "%s",\n  "planDisplayName": "%s"\n}\n' "$2" "$3" > "$1/.claude.json"
+    python3 - "$1/.claude.json" <<'PY'
+import os, sys, time
+t = time.time() + 5
+os.utime(sys.argv[1], (t, t))
+PY
+}
+
+# PU1: an Ultra profile is drawn as Ultra, and plan-seen says so.
+h=$(new_home); conf "$h" "$(printf 'RENEWAL_DAY=3\nRENEWAL_TIME=15:41\n')"
+set_profile "$h" default_claude_max_20x Ultra; render "$h" "$(payload 22.5 41.2)"; quiet "PU1"
+matches "PU1  planDisplayName Ultra is drawn as Ultra" "Ultra \\(" "$L2"
+hasnt   "PU1b and not as the tier it shares"           "Max 20x"  "$L2"
+has     "PU1c plan-seen says Ultra"                    "Ultra"    "$(cat "$h/.claude/plan-seen")"
+
+# PU2: Max 5x -> Ultra is an upgrade: logged, the anniversary moves (same as Max 5x -> 20x).
+h=$(new_home); conf "$h" "$(printf 'RENEWAL_DAY=3\nRENEWAL_TIME=15:41\n')"
+set_plan "$h" default_claude_max_5x; render "$h" "$(payload 22.5 41.2)"
+set_profile "$h" default_claude_max_20x Ultra; render "$h" "$(payload 22.5 41.2)"; quiet "PU2"
+has   "PU2  Max 5x -> Ultra is an upgrade"  "upgrade Max 5x -> Ultra" "$(plan_log "$h")"
+has   "PU2b the anniversary moves to today" "RENEWAL_DAY=$TODAY_DOM"  "$(plan_conf "$h")"
+
+# PU3: the account was Ultra already and an older version wrote "Max 20x" into plan-seen
+# (no marker): the first Max 20x -> Ultra is a relabel and moves nothing.
+h=$(new_home); conf "$h" "$(printf 'RENEWAL_DAY=14\nRENEWAL_TIME=04:28\n')"
+printf '%s Max 20x\n' "$(( $(date +%s) - 600 ))" > "$h/.claude/plan-seen"
+set_profile "$h" default_claude_max_20x Ultra; render "$h" "$(payload 22.5 41.2)"; quiet "PU3"
+has   "PU3  an older plan-seen is relabelled"  "relabel Max 20x -> Ultra" "$(plan_log "$h")"
+hasnt "PU3b not logged as an upgrade"          " upgrade "                "$(plan_log "$h")"
+has   "PU3c RENEWAL_TIME stays"                "RENEWAL_TIME=04:28"       "$(plan_conf "$h")"
+has   "PU3d RENEWAL_DAY stays"                 "RENEWAL_DAY=14"           "$(plan_conf "$h")"
+has   "PU3e plan-seen now says Ultra"          "Ultra"                    "$(cat "$h/.claude/plan-seen")"
+[ -f "$h/.claude/plan-seen.named" ] && ok || bad "PU3f the profile is marked as named" "present" "absent"
+
+# PU4: a Max 20x READ BY NAME that becomes Ultra is a real upgrade.
+h=$(new_home); conf "$h" "$(printf 'RENEWAL_DAY=3\nRENEWAL_TIME=15:41\n')"
+set_profile "$h" default_claude_max_20x "Max 20x"; render "$h" "$(payload 22.5 41.2)"
+set_profile "$h" default_claude_max_20x Ultra; render "$h" "$(payload 22.5 41.2)"; quiet "PU4"
+has   "PU4  a seen Max 20x -> Ultra is an upgrade" "upgrade Max 20x -> Ultra" "$(plan_log "$h")"
+has   "PU4b and the anniversary moves"             "RENEWAL_DAY=$TODAY_DOM"   "$(plan_conf "$h")"
+
+# PU5: back from Ultra to Max 5x is a downgrade: logged, nothing moved, drawn as Max 5x.
+set_plan "$h" default_claude_max_5x; render "$h" "$(payload 22.5 41.2)"; quiet "PU5"
+has     "PU5  Ultra -> Max 5x is a downgrade" "downgrade Ultra -> Max 5x" "$(plan_log "$h")"
+has     "PU5b the anniversary is kept"        "anniversary kept"          "$(tail -1 "$h/.claude/plan-changes.log")"
+render "$h" "$(payload 22.5 41.2)"
+matches "PU5c drawn as Max 5x again"          "Max 5x \\("                "$L2"
+
+# PU6: any other planDisplayName leaves the tier in charge - Max is labelled as before.
+h=$(new_home); conf "$h" "RENEWAL_DAY=3"
+set_profile "$h" default_claude_max_5x "Max"; render "$h" "$(payload 22.5 41.2)"; quiet "PU6"
+matches "PU6  a non-Ultra name changes nothing"  "Max 5x \\("  "$L2"
+h=$(new_home); conf "$h" "RENEWAL_DAY=3"
+set_profile "$h" default_claude_max_20x "Max 20x"; render "$h" "$(payload 22.5 41.2)"
+matches "PU6b nor does a Max 20x name"           "Max 20x \\(" "$L2"
+h=$(new_home); conf "$h" "RENEWAL_DAY=3"
+set_profile "$h" default_claude_max_20x "Ultralight"; render "$h" "$(payload 22.5 41.2)"
+matches "PU6c a word that only starts with Ultra is not Ultra" "Max 20x \\(" "$L2"
+
+matches "PU6d nor a name with more words"        "Max 20x \\(" "$(h=$(new_home); conf "$h" "RENEWAL_DAY=3"; set_profile "$h" default_claude_max_20x "Ultra Plus"; render "$h" "$(payload 22.5 41.2)"; printf '%s' "$L2")"
+matches "PU6e nor one that only ends in Ultra"   "Max 20x \\(" "$(h=$(new_home); conf "$h" "RENEWAL_DAY=3"; set_profile "$h" default_claude_max_20x "Not Ultra"; render "$h" "$(payload 22.5 41.2)"; printf '%s' "$L2")"
+matches "PU6f a stale Ultra next to the max_5x tier is Max 5x" "Max 5x \\(" "$(h=$(new_home); conf "$h" "RENEWAL_DAY=3"; set_profile "$h" default_claude_max_5x "Ultra"; render "$h" "$(payload 22.5 41.2)"; printf '%s' "$L2")"
+
+# PU7: a TIER= override still wins over the name.
+h=$(new_home); conf "$h" "$(printf 'RENEWAL_DAY=3\nTIER=Max 5x\n')"
+set_profile "$h" default_claude_max_20x Ultra; render "$h" "$(payload 22.5 41.2)"
+matches "PU7  TIER= beats planDisplayName" "Max 5x \\(" "$L2"
+equals  "PU7b and nothing is logged"       ""            "$(plan_log "$h")"
+
+# PU8: Ultra -> (name missing for a moment) Max 20x -> Ultra inside an hour is a bounce.
+h=$(new_home); conf "$h" "$(printf 'RENEWAL_DAY=3\nRENEWAL_TIME=15:41\n')"
+set_profile "$h" default_claude_max_20x Ultra; render "$h" "$(payload 22.5 41.2)"
+set_plan "$h" default_claude_max_20x;          render "$h" "$(payload 22.5 41.2)"
+set_profile "$h" default_claude_max_20x Ultra; render "$h" "$(payload 22.5 41.2)"; quiet "PU8"
+has   "PU8  the snap-back to Ultra is a bounce" "bounce Max 20x -> Ultra" "$(plan_log "$h")"
+has   "PU8b the anniversary is kept"            "RENEWAL_TIME=15:41"      "$(plan_conf "$h")"
+
+# PU9: a redraw that loses the lock judges nothing, so it leaves no mark either: the next one,
+# after the lock has gone stale, still sees a relabel (Codex review 2026-12-14).
+h=$(new_home); conf "$h" "$(printf 'RENEWAL_DAY=14\nRENEWAL_TIME=04:28\n')"
+printf '%s Max 20x\n' "$(( $(date +%s) - 600 ))" > "$h/.claude/plan-seen"
+mkdir -p "$h/.claude/.plan-seen.lock"
+set_profile "$h" default_claude_max_20x Ultra; render "$h" "$(payload 22.5 41.2)"
+[ -e "$h/.claude/plan-seen.named" ] && bad "PU9  a redraw that lost the lock leaves no mark" "absent" "present" || ok
+touch -t 200001010000 "$h/.claude/.plan-seen.lock"
+render "$h" "$(payload 22.5 41.2)"; quiet "PU9"
+has   "PU9b the next redraw still relabels" "relabel Max 20x -> Ultra" "$(plan_log "$h")"
+has   "PU9c and the time stays"             "RENEWAL_TIME=04:28"       "$(plan_conf "$h")"
+
+# PU10: back to Max with the name left behind: the tier went to max_5x, the profile still says
+# "Ultra". The tier wins: a downgrade, drawn as Max 5x (Codex review 2026-12-14).
+h=$(new_home); conf "$h" "$(printf 'RENEWAL_DAY=3\nRENEWAL_TIME=15:41\n')"
+set_profile "$h" default_claude_max_20x Ultra; render "$h" "$(payload 22.5 41.2)"
+set_profile "$h" default_claude_max_5x Ultra;  render "$h" "$(payload 22.5 41.2)"; quiet "PU10"
+has     "PU10 a stale name does not hide the downgrade" "downgrade Ultra -> Max 5x" "$(plan_log "$h")"
+render "$h" "$(payload 22.5 41.2)"
+matches "PU10b drawn as Max 5x"                         "Max 5x \\("                "$L2"
+
+# PU11: the second Mac. This version sees the Ultra account as "Max 20x" for hours (no name in
+# the profile until a /login), then the name appears: still a relabel, the renewal stays.
+h=$(new_home); conf "$h" "$(printf 'RENEWAL_DAY=14\nRENEWAL_TIME=04:28\n')"
+set_plan "$h" default_claude_max_20x; render "$h" "$(payload 22.5 41.2)"
+printf '%s Max 20x\n' "$(( $(date +%s) - 3600 ))" > "$h/.claude/plan-seen"
+render "$h" "$(payload 22.5 41.2)"                        # the same-plan refresh judges it
+set_profile "$h" default_claude_max_20x Ultra; render "$h" "$(payload 22.5 41.2)"; quiet "PU11"
+has   "PU11 a nameless Max 20x that gains the name Ultra is a relabel" "relabel Max 20x -> Ultra" "$(plan_log "$h")"
+has   "PU11b and the time stays"                                     "RENEWAL_TIME=04:28"       "$(plan_conf "$h")"
 # ============================================================ 2. time grammar
 section "RENEWAL_TIME: one grammar, and no arithmetic before it is checked"
 
@@ -1736,6 +1849,61 @@ grep -q '"seven_day_used_pct":"93"' "$h/.claude/rate-limits.json" 2>/dev/null &&
     || bad "UL11 a different 30-minute-old reading does not replace the file" "93 in rate-limits.json" "$(cat "$h/.claude/rate-limits.json" 2>/dev/null)"
 equals "UL11 and does not date a restart now" "$ob" "$(origin_of "$h")"
 quiet "UL11"
+# UL13: the shared file is a Max reading from twelve hours before (81%, its five-hour window
+# long closed, no response to order by); the first Ultra response, 30 s old, reads 58%. The
+# response is younger than the file: the lower reading is the newer truth and is published,
+# whatever it lands on (measured 2026-12-14, a second account on the same machine).
+h=$(new_home)
+conf "$h" "PUBLISH_STATE=yes"
+printf '{"stamp":%s,"five_hour_used_pct":"76","seven_day_used_pct":"81","five_hour_resets_at":"%s","seven_day_resets_at":"%s","session_id":"max"}\n' \
+    $((NOW - 45000)) $((NOW - 44999)) $((NOW + 302400)) > "$h/.claude/rate-limits.json"
+printf '{"origin_ts":%s,"week_reset":%s,"seen_pct":"81","stamp":%s}\n' \
+    $((NOW + 302400 - 604800)) $((NOW + 302400)) $((NOW - 45000)) > "$h/.claude/quota-origin"
+tr="$h/t.jsonl"; transcript_dated 30 "$tr"
+render_at 200 "$h" "$(ultra_payload "$tr" 58)"
+grep -q '"seven_day_used_pct":"58"' "$h/.claude/rate-limits.json" 2>/dev/null && ok \
+    || bad "UL13 a response younger than the file lowers it, restart-shaped or not" "58 in rate-limits.json" "$(cat "$h/.claude/rate-limits.json" 2>/dev/null)"
+grep -q '^week_used_pct=58' "$h/.claude/quota-state" 2>/dev/null && ok \
+    || bad "UL13 and quota-state carries it" "week_used_pct=58" "$(cat "$h/.claude/quota-state" 2>/dev/null)"
+quiet "UL13"
+# UL13b: the same file written AFTER our response (stamp 10 s ago, response 30 s ago): the
+# file may hold the newer reading, and a drop that is not restart-shaped is refused as before.
+h=$(new_home)
+conf "$h" "PUBLISH_STATE=yes"
+printf '{"stamp":%s,"five_hour_used_pct":"76","seven_day_used_pct":"81","five_hour_resets_at":"%s","seven_day_resets_at":"%s","session_id":"max"}\n' \
+    "$(ep_ago 10)" $((NOW - 44999)) $((NOW + 302400)) > "$h/.claude/rate-limits.json"
+tr="$h/t.jsonl"; transcript_dated 30 "$tr"
+render_at 200 "$h" "$(ultra_payload "$tr" 58)"
+grep -q '"seven_day_used_pct":"81"' "$h/.claude/rate-limits.json" 2>/dev/null && ok \
+    || bad "UL13b a file written after our response is not lowered without a restart" "81 in rate-limits.json" "$(cat "$h/.claude/rate-limits.json" 2>/dev/null)"
+quiet "UL13b"
+# UL14: as UL13, but quota-origin was written from a response NEWER than ours (a restart seen
+# while publication was off): ours is from before it, and the old file is not lowered by it
+# (Codex review 2026-12-14).
+h=$(new_home)
+conf "$h" "PUBLISH_STATE=yes"
+printf '{"stamp":%s,"five_hour_used_pct":"76","seven_day_used_pct":"81","five_hour_resets_at":"%s","seven_day_resets_at":"%s","session_id":"max"}\n' \
+    $((NOW - 45000)) $((NOW - 44999)) $((NOW + 302400)) > "$h/.claude/rate-limits.json"
+printf '{"origin_ts":%s,"week_reset":%s,"seen_pct":"0","stamp":%s,"resp_ts":%s}\n' \
+    $((NOW - 20)) $((NOW + 302400)) $((NOW - 20)) "$(( $(ep_ago 10) * 1000 ))" > "$h/.claude/quota-origin"
+tr="$h/t.jsonl"; transcript_dated 30 "$tr"
+render_at 200 "$h" "$(ultra_payload "$tr" 58)"
+grep -q '"seven_day_used_pct":"81"' "$h/.claude/rate-limits.json" 2>/dev/null && ok \
+    || bad "UL14 a response older than quota-origin's does not lower the file" "81 in rate-limits.json" "$(cat "$h/.claude/rate-limits.json" 2>/dev/null)"
+quiet "UL14"
+# UL14b: the same with a restart-shaped drop (81 -> 8): quota-origin, dated from a newer
+# response, still wins (Codex bounded round 2026-12-14).
+h=$(new_home)
+conf "$h" "PUBLISH_STATE=yes"
+printf '{"stamp":%s,"five_hour_used_pct":"76","seven_day_used_pct":"81","five_hour_resets_at":"%s","seven_day_resets_at":"%s","session_id":"max"}\n' \
+    $((NOW - 45000)) $((NOW - 44999)) $((NOW + 302400)) > "$h/.claude/rate-limits.json"
+printf '{"origin_ts":%s,"week_reset":%s,"seen_pct":"0","stamp":%s,"resp_ts":%s}\n' \
+    $((NOW - 20)) $((NOW + 302400)) $((NOW - 20)) "$(( $(ep_ago 10) * 1000 ))" > "$h/.claude/quota-origin"
+tr="$h/t.jsonl"; transcript_dated 30 "$tr"
+render_at 200 "$h" "$(ultra_payload "$tr" 8)"
+grep -q '"seven_day_used_pct":"81"' "$h/.claude/rate-limits.json" 2>/dev/null && ok \
+    || bad "UL14b a restart-shaped drop older than quota-origin's response is not published" "81 in rate-limits.json" "$(cat "$h/.claude/rate-limits.json" 2>/dev/null)"
+quiet "UL14b"
 # UL12: an announced restart (RESET_AT_RENEWAL) is confirmed by a no-block reading only from a
 # response given AFTER the instant (round 2) - and still is, from one given after it.
 for spec in "UL12|500|no" "UL12b|20|yes"; do
@@ -2447,7 +2615,7 @@ grep -q '^PUBLISH_STATE=no' "$h/.claude/subscription.conf" && ok \
     || bad "I2  --yes never turns publishing on by omission" "PUBLISH_STATE=no" "$(cat "$h/.claude/subscription.conf")"
 
 # The preview draws made-up numbers; none of them may land in the real home as account state.
-for f in rate-limits.json quota-origin quota-state plan-seen plan-changes.log; do
+for f in rate-limits.json quota-origin quota-state plan-seen plan-seen.named plan-changes.log; do
     [ -e "$h/.claude/$f" ] && bad "I1d the preview writes no $f into the real home" "absent" "$(cat "$h/.claude/$f")" || ok
 done
 has   "I1e the preview is still drawn" "[Opus 5]" "$(cat "$h/install.log")"

@@ -43,7 +43,7 @@ Or, without cloning — note the **version tag**, not a branch, so what you inst
 that was actually tried rather than whatever was pushed a minute ago:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Polloinfilzato/pacekeeper/v1.4.21/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/Polloinfilzato/pacekeeper/v1.4.22/install.sh | bash
 ```
 
 The questions still work through a pipe: they are read from your terminal, not from standard
@@ -106,7 +106,7 @@ honestly be offered: an update could take any of these numbers away without warn
 The same command, at the newer tag — the installer is the updater:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Polloinfilzato/pacekeeper/v1.4.21/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/Polloinfilzato/pacekeeper/v1.4.22/install.sh | bash
 ```
 
 or, from a clone, `git pull && ./install.sh`. What happens on a machine that already has it:
@@ -439,6 +439,13 @@ upgrade rewrites `RENEWAL_DAY` and `RENEWAL_TIME` to the moment it was noticed �
 Claude Code next refreshed your profile, not when the card was charged. The exact minute is on the
 receipt e-mail; the note it leaves in the config says so. A `TIER=` override, or a fixed
 `RENEWAL=` date, switches this off: a hand-typed plan is a statement, not an observation.
+
+**Ultra is read by name.** An Ultra account carries the same rate tier as Max 20x in Claude Code's
+profile, so the tier alone would label it `Max 20x`. The plan name sits in a separate field that
+Claude Code writes after a `/login`; when it says Ultra, the line says `Ultra`, and the ranking is
+Pro < Max 5x < Max 20x < Ultra. On an account that was already Ultra before this version, the
+first `Max 20x -> Ultra` is logged as a `relabel` and moves nothing: the upgrade had already been
+logged, under the old name.
 
 ### One five-hour reading, shared by every session
 
