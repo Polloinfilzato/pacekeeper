@@ -2022,15 +2022,15 @@ EOF
     # he chose the full bar, like the context bar on line one, with a mark instead).
     # Twenty cells of 5%, filled in eighths; the mark replaces the cell that holds the straight
     # line's position (the share of the real window elapsed, the same yardstick as the pace
-    # bracket). The fill is orange when the week is more than a point ahead of that line,
-    # green otherwise. Only without a five-hour block: on Max nothing changes.
+    # bracket). The fill takes the colour of the pace bracket beside it, band for band: a bar
+    # orange next to a green `(+1.6% | +2h 1m)` said two things about one fact (seen live on
+    # 2026-12-14, the first hour of 1.4.23). Only without a five-hour block: on Max nothing changes.
     week_bar=""
     if [ -z "$five_pct" ] && [ -z "$five_reset" ] && [ "$has_wreset" = true ] && [ -n "${week_pct:-}" ]; then
         week_bar=$(LC_ALL=C awk -v p="$week_pct" -v left="$week_rem" -v win="${week_span:-604800}" \
-            -v cg="$GIT_GREEN" -v co="$GIT_ORANGE" -v cm=$'\033[1;97m' -v ce="$GRAY" 'BEGIN{
+            -v cf="${_wp_c:-$GIT_GREEN}" -v cm=$'\033[1;97m' -v ce="$GRAY" 'BEGIN{
             n = 20; if (win < 3600) win = 604800; if (left > win) left = win; if (left < 0) left = 0
             should = 100 * (win - left) / win
-            cf = (p - should > 1 ? co : cg)
             m = int(should / 5); if (m > n - 1) m = n - 1; if (m < 0) m = 0
             e = int(p / 100 * n * 8 + 0.5); if (e < 0) e = 0; if (e > n * 8) e = n * 8
             split("▏ ▎ ▍ ▌ ▋ ▊ ▉", part, " ")

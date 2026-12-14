@@ -43,7 +43,7 @@ Or, without cloning — note the **version tag**, not a branch, so what you inst
 that was actually tried rather than whatever was pushed a minute ago:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Polloinfilzato/pacekeeper/v1.4.23/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/Polloinfilzato/pacekeeper/v1.4.24/install.sh | bash
 ```
 
 The questions still work through a pipe: they are read from your terminal, not from standard
@@ -106,7 +106,7 @@ honestly be offered: an update could take any of these numbers away without warn
 The same command, at the newer tag — the installer is the updater:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Polloinfilzato/pacekeeper/v1.4.23/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/Polloinfilzato/pacekeeper/v1.4.24/install.sh | bash
 ```
 
 or, from a clone, `git pull && ./install.sh`. What happens on a machine that already has it:
@@ -456,7 +456,7 @@ half the window gone):
 ```
 
 Twenty cells of 5%, filled in eighths; the `│` stands where a constant pace would be now, so a
-fill past it is a week spent too fast (the fill turns orange). And because the weekly figure
+fill past it is a week spent too fast. The fill takes the colour of the pace bracket beside it. And because the weekly figure
 arrives in whole points, and on Ultra a point takes about twice as long to go by, the line
 estimates the fraction since the last step from this machine's readings log, `left ~62%`, with
 the `~` saying so. It never estimates after a pause (the next step overdue by half a step), and

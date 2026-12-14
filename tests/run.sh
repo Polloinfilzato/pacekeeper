@@ -1932,13 +1932,19 @@ h=$(wb_home 302400); printf '{"organizationRateLimitTier":"default_claude_max_5x
 render_at 200 "$h" "$(payload 10 20 $((NOW + 7000)) $((NOW + 302400)))"
 hasnt "WB2 with a five-hour block there is no bar" "░" "$L2"
 hasnt "WB2b nor a bar cell"                         "█" "$L2"
-# WB3: the colour of the fill follows the pace: green under it, orange more than a point over.
+# WB3: the fill takes the colour of the pace bracket, band for band (half the week gone).
 h=$(wb_home 302400); tr="$h/t.jsonl"; transcript_dated 30 "$tr"
-raw=$(wb_raw "$h" "$(ultra_payload "$tr" 30)" 200)
-has "WB3 under the pace: green fill" $'\033[38;2;0;200;0m██████' "$raw"
+raw=$(wb_raw "$h" "$(ultra_payload "$tr" 45)" 200)
+has "WB3 five points under the pace: green fill" $'\033[38;2;0;200;0m█████████' "$raw"
+h=$(wb_home 302400); tr="$h/t.jsonl"; transcript_dated 30 "$tr"
+raw=$(wb_raw "$h" "$(ultra_payload "$tr" 51.5)" 200)
+has "WB3a a point and a half over (+2.5h, green bracket): green fill" $'\033[38;2;0;200;0m██████████' "$raw"
+h=$(wb_home 302400 50); tr="$h/t.jsonl"; transcript_dated 30 "$tr"
+raw=$(wb_raw "$h" "$(ultra_payload "$tr" 58)" 200)
+has "WB3b eight points over (+13h, amber bracket): amber fill" $'\033[38;2;255;165;0m██████████' "$raw"
 h=$(wb_home 302400 60); tr="$h/t.jsonl"; transcript_dated 30 "$tr"
 raw=$(wb_raw "$h" "$(ultra_payload "$tr" 70)" 200)
-has "WB3b over the pace: orange fill" $'\033[38;2;255;165;0m██████████' "$raw"
+has "WB3c twenty points over (+1d 10h, red bracket): red fill" $'\033[38;2;230;60;60m██████████' "$raw"
 # WB4: eighths. 21% is 33.6 eighths: four cells and a partial of two eighths.
 h=$(wb_home 302400); tr="$h/t.jsonl"; transcript_dated 30 "$tr"
 render_at 200 "$h" "$(ultra_payload "$tr" 21.2)"
