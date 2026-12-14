@@ -1139,11 +1139,11 @@ if [ "$is_subscriber" = true ] && [ "$PK_CAN_WRITE" = yes ]; then
             # UNLESS OUR RESPONSE IS YOUNGER THAN THE FILE ITSELF. The reading in a file is never
             # younger than the moment it was written, so a response after that `stamp` is the
             # newer truth, and within one week a counter only falls by a restart or a correction
-            # of the server: whatever it lands on. Measured 2026-12-14 on a second account of
-            # the same machine: the file held 81% from 22:59 the night before (a Max reading,
-            # its window long closed), the first Ultra response read 58%, and the "lands at 15%
-            # or under" shape refused it on every redraw - nothing published for the rest of
-            # the week.
+            # of the server: whatever it lands on. (Written 2026-12-14 while chasing a 58%
+            # that refused to replace an 81% file; the 58% later turned out to be an idle
+            # session redrawing the day-old figure, whose response is too old to reach this
+            # branch at all. The rule stands on the ordering argument alone: a response newer
+            # than the file it would replace cannot be the older reading.)
             _rl_write=no
         else
             _rl_fresh=yes

@@ -1852,7 +1852,7 @@ quiet "UL11"
 # UL13: the shared file is a Max reading from twelve hours before (81%, its five-hour window
 # long closed, no response to order by); the first Ultra response, 30 s old, reads 58%. The
 # response is younger than the file: the lower reading is the newer truth and is published,
-# whatever it lands on (measured 2026-12-14, a second account on the same machine).
+# whatever it lands on.
 h=$(new_home)
 conf "$h" "PUBLISH_STATE=yes"
 printf '{"stamp":%s,"five_hour_used_pct":"76","seven_day_used_pct":"81","five_hour_resets_at":"%s","seven_day_resets_at":"%s","session_id":"max"}\n' \
