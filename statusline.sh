@@ -405,11 +405,12 @@ fi
 #                        5h,7d,billing,bmad (install.sh asks, and --disable changes it)
 #   RESET_AT_RENEWAL=YYYY-MM-DD  the weekly counter is known to restart at that renewal
 #                        (a plan change does it); see "A RESTART ANNOUNCED IN ADVANCE"
+#   SESSION_JSON_DIR=<dir>  copy the input JSON to <dir>/<session_id>.json (block below)
 # OFF unless the config says exactly `yes`. It used to default to "yes", with only the
 # installer writing "no" - so anyone who copied this file by hand published their paths,
 # session ids and usage figures without being asked. The default has to be the safe one:
 # the installer is not the only way this file ends up on a machine.
-PK_PUBLISH="no"; PK_DISABLE=""; PK_RESET_AT=""; PK_RENEW_TIME=""
+PK_PUBLISH="no"; PK_DISABLE=""; PK_RESET_AT=""; PK_RENEW_TIME=""; PK_JSON_DIR=""
 _pk_conf="$HOME/.claude/subscription.conf"
 if [ -f "$_pk_conf" ]; then
     while IFS='=' read -r _pk_k _pk_v; do
@@ -419,10 +420,46 @@ if [ -f "$_pk_conf" ]; then
             DISABLE)       PK_DISABLE=$_pk_v ;;
             RESET_AT_RENEWAL) PK_RESET_AT=$_pk_v ;;
             RENEWAL_TIME)  PK_RENEW_TIME=$_pk_v ;;
+            SESSION_JSON_DIR) PK_JSON_DIR=$_pk_v ;;
         esac
     done <<EOF
-$(sed -nE 's/^[[:space:]]*(UI_LANG|PUBLISH_STATE|DISABLE|RESET_AT_RENEWAL|RENEWAL_TIME)[[:space:]]*=[[:space:]]*([^#]*)$/\1=\2/p' "$_pk_conf" 2>/dev/null | sed 's/[[:space:]]*$//')
+$(sed -nE 's/^[[:space:]]*(UI_LANG|PUBLISH_STATE|DISABLE|RESET_AT_RENEWAL|RENEWAL_TIME|SESSION_JSON_DIR)[[:space:]]*=[[:space:]]*([^#]*)$/\1=\2/p' "$_pk_conf" 2>/dev/null | sed 's/[[:space:]]*$//')
 EOF
+fi
+
+# --- A copy of the input, one file per session, for a tool that reads it elsewhere ---
+# SESSION_JSON_DIR=<absolute path, or ~/...> in subscription.conf: every redraw writes the JSON
+# Claude Code handed this script, unchanged, to <dir>/<session_id>.json (mode 600 and, for a
+# directory it has to create, 700: the umask 077 at the top; one that already exists keeps the
+# mode its owner gave it). It is the
+# only place that carries the effort level and the model the SESSION is really using - one
+# chosen with /model or /effort for this session alone is in no transcript. A dashboard that
+# shows every open session (a Stream Deck page, in the case it was written for) reads them.
+# OFF unless the key is set: the file carries paths, session ids and usage figures, the same
+# reason PUBLISH_STATE defaults to no. Before 1.4.26 this lived only as a hand-made addition to
+# an installed copy, and every plain install erased it without a word.
+# The write is atomic (a temporary file, then mv): a reader never sees half a file. A session
+# id that is not letters, digits and dashes writes nothing - it becomes part of a path. A value
+# that is neither absolute nor ~/... writes nothing: relative to what? The cwd changes.
+case "$PK_JSON_DIR" in
+    '~/'*) PK_JSON_DIR="$HOME/${PK_JSON_DIR#\~/}" ;;
+    /*) ;;
+    *) PK_JSON_DIR="" ;;
+esac
+# The id is also matched against the JSON as it arrived: the read that splits the fields trims
+# surrounding spaces, so " abc " would otherwise be written as abc.json, over another session.
+if [ -n "$PK_JSON_DIR" ]; then
+    case "$input" in
+        *"\"session_id\":\"$session_id\""*|*"\"session_id\": \"$session_id\""*) ;;
+        *) session_id_raw_mismatch=1 ;;
+    esac
+    case "${session_id_raw_mismatch:-}$session_id" in
+        ''|1*|*[!A-Za-z0-9-]*) ;;
+        *) mkdir -p "$PK_JSON_DIR" 2>/dev/null \
+               && printf '%s' "$input" > "$PK_JSON_DIR/.$session_id.$$" 2>/dev/null \
+               && mv -f "$PK_JSON_DIR/.$session_id.$$" "$PK_JSON_DIR/$session_id.json" 2>/dev/null
+           rm -f "$PK_JSON_DIR/.$session_id.$$" 2>/dev/null ;;
+    esac
 fi
 # The instant RESET_AT_RENEWAL names, as epoch seconds; nothing when the line is absent or
 # malformed. The time of day is RENEWAL_TIME, the billing instant; without it, midnight.

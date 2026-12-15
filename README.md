@@ -43,7 +43,7 @@ Or, without cloning — note the **version tag**, not a branch, so what you inst
 that was actually tried rather than whatever was pushed a minute ago:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Polloinfilzato/pacekeeper/v1.4.25/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/Polloinfilzato/pacekeeper/v1.4.26/install.sh | bash
 ```
 
 The questions still work through a pipe: they are read from your terminal, not from standard
@@ -106,7 +106,7 @@ honestly be offered: an update could take any of these numbers away without warn
 The same command, at the newer tag — the installer is the updater:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Polloinfilzato/pacekeeper/v1.4.25/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/Polloinfilzato/pacekeeper/v1.4.26/install.sh | bash
 ```
 
 or, from a clone, `git pull && ./install.sh`. What happens on a machine that already has it:
@@ -675,7 +675,14 @@ PUBLISH_STATE=no       # yes = write the quota numbers to disk for other tools (
 # DISABLE=git,cache    # components to switch off: git, context, cache, plan, effort, auto,
 #                      # cost, 5h, 7d, billing, bmad (or use ./install.sh --components)
 # RESET_AT_RENEWAL=2027-03-14  # the weekly counter restarts at THAT renewal (a plan change)
+# SESSION_JSON_DIR=~/.claude/state/session-json  # copy each session's input JSON there (off by default)
 ```
+
+`SESSION_JSON_DIR` is for a tool that shows every open session somewhere else — a dashboard, a
+Stream Deck page. On each redraw the JSON Claude Code hands the status line is written, whole, to
+`<dir>/<session_id>.json`: it is the only place that carries the model and effort a session is
+really using, including ones chosen with `/model` or `/effort` for that session alone. It is off
+unless you set it, because the file holds paths, session ids and usage figures.
 
 Every key is optional: with no file at all the line still draws, it just cannot know your renewal
 date and assumes nothing about it.

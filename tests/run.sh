@@ -1152,6 +1152,62 @@ render "$h" "$(payload 22.5 41.2)"
 [ -e "$h/.claude/rate-limits.json" ] && ok || bad "U   publishing on: rate-limits.json" "present" "absent"
 [ -e "$h/.claude/quota-state" ]     && ok || bad "U   publishing on: quota-state"     "present" "absent"
 
+# ================================= 5a-bis. SESSION_JSON_DIR: the input, copied per session
+section "SESSION_JSON_DIR: a copy of the input JSON, one file per session, only when asked"
+
+sj_payload() {
+    local now; now=$(date +%s)
+    printf '{"session_id":"%s","workspace":{"current_dir":"/tmp"},"model":{"display_name":"Opus 5"},"context_window":{"used_percentage":12},"rate_limits":{"five_hour":{"used_percentage":20,"resets_at":%s},"seven_day":{"used_percentage":41,"resets_at":%s}},"effort":{"level":"xhigh"}}' \
+        "$1" "$((now + 7000))" "$((now + 300000))"
+}
+# Every file the redraw left under the throwaway home whose name carries the session id.
+sj_found() { find "$1" -name "*$2*" 2>/dev/null | sort; }
+
+h=$(new_home); conf "$h" "$(printf 'PUBLISH_STATE=yes\n')"
+render "$h" "$(sj_payload sid-j1)"
+equals "J1  no key: no copy anywhere" "" "$(sj_found "$h" sid-j1)"; quiet "J1"
+_sj_off_l1=$L1; _sj_off_l2=$L2
+
+h=$(new_home); conf "$h" "$(printf 'PUBLISH_STATE=yes\nSESSION_JSON_DIR=~/.claude/state/sj\n')"
+render "$h" "$(sj_payload sid-j1)"
+[ -f "$h/.claude/state/sj/sid-j1.json" ] && ok \
+    || bad "J2  ~/ is the home: the copy is at <dir>/<session_id>.json" "present" "$(sj_found "$h" sid-j1)"
+equals "J2b the copy is the input JSON, unchanged" "$(cat "$h/in.json")" "$(cat "$h/.claude/state/sj/sid-j1.json" 2>/dev/null)"
+equals "J2c and nothing else carries its name (no temporary left)" "$h/.claude/state/sj/sid-j1.json" "$(sj_found "$h" sid-j1)"
+equals "J2d the line itself is the same as without the key (line 1)" "$_sj_off_l1" "$L1"
+equals "J2e the line itself is the same as without the key (line 2)" "$_sj_off_l2" "$L2"
+# GNU first, as in Q7: GNU `stat -f` prints a whole filesystem report before failing.
+equals "J2f the copy is readable by its owner only" "600" "$(stat -c %a "$h/.claude/state/sj/sid-j1.json" 2>/dev/null || stat -f %Lp "$h/.claude/state/sj/sid-j1.json" 2>/dev/null)"
+equals "J2g a directory it creates is its owner's only" "700" "$(stat -c %a "$h/.claude/state/sj" 2>/dev/null || stat -f %Lp "$h/.claude/state/sj" 2>/dev/null)"
+quiet "J2"
+# A second redraw of the same session replaces the file, it does not append to it.
+render "$h" "$(sj_payload sid-j1 | sed 's/"xhigh"/"low"/')"
+equals "J3  a later redraw replaces the copy" "$(cat "$h/in.json")" "$(cat "$h/.claude/state/sj/sid-j1.json" 2>/dev/null)"
+
+h=$(new_home); conf "$h" "$(printf 'SESSION_JSON_DIR=%s/abs dir\n' "$h")"
+render "$h" "$(sj_payload sid-j4)"
+[ -f "$h/abs dir/sid-j4.json" ] && ok || bad "J4  an absolute path, with a space in it" "present" "$(sj_found "$h" sid-j4)"
+
+h=$(new_home); conf "$h" "$(printf 'SESSION_JSON_DIR=relative/dir\n')"
+# Drawn from inside the throwaway home: a broken guard writes relative to the cwd, and that
+# must land where the next search looks, never in the checkout the suite runs from.
+ERR=$(cd "$h" && render "$h" "$(sj_payload sid-j5)" && printf '%s' "$ERR")
+equals "J5  a relative path writes nothing" "" "$(sj_found "$h" sid-j5)$(sj_found "$PWD" sid-j5)"; quiet "J5"
+
+h=$(new_home); conf "$h" "$(printf 'SESSION_JSON_DIR=~/.claude/state/sj\n')"
+# `/../../x` is a path that resolves even behind the leading dot of the temporary name;
+# `sid_bad` is merely outside the grammar. Either one written means the guard is gone.
+render "$h" "$(sj_payload '/../../escaped')"
+equals "J6  a session id that is a path writes nothing" "" "$(sj_found "$h" escaped)"; quiet "J6"
+render "$h" "$(sj_payload 'sid_bad')"
+equals "J6c a session id outside [A-Za-z0-9-] writes nothing" "" "$(sj_found "$h" sid_bad)"; quiet "J6c"
+# The id is checked as Claude Code SENT it: the read that splits the fields trims spaces, and
+# " sid-j7 " trimmed would overwrite the file of a session really called sid-j7.
+render "$h" "$(sj_payload ' sid-j7 ')"
+equals "J6d an id with spaces around it writes nothing" "" "$(sj_found "$h" sid-j7)"; quiet "J6d"
+render "$h" "$(sj_payload '')"
+equals "J6b no session id writes nothing" "" "$(find "$h/.claude/state/sj" -type f 2>/dev/null)"; quiet "J6b"
+
 # ============================================ 5b. the printed figures, exported
 section "quota-state carries the figures the line prints, for a reader that draws them elsewhere"
 
